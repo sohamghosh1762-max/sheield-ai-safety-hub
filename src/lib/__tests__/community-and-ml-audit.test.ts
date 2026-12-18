@@ -22,7 +22,12 @@ test("ML predict.py rejects malformed JSON with non-zero exit code", () => {
   );
 });
 
-test("ML predict.py returns valid prediction structure for valid JSON input", () => {
+test("ML predict.py returns valid prediction structure for valid JSON input", (t) => {
+  const modelPath = path.join(process.cwd(), "backend", "ml", "models", "safety_risk_model.joblib");
+  if (!fs.existsSync(modelPath)) {
+    t.skip("Production model artifact not present (MODEL_ARTIFACT_URL not configured)");
+    return;
+  }
   const pythonBin = resolvePythonExecutable();
   const scriptPath = path.join(process.cwd(), "backend", "ml", "predict.py");
   const payload = JSON.stringify({
