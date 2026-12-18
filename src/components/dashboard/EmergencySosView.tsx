@@ -217,11 +217,26 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
       if (navigator.geolocation) {
         try {
           const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 3000 });
+            navigator.geolocation.getCurrentPosition(resolve, reject, {
+              timeout: 8000,
+              enableHighAccuracy: true,
+              maximumAge: 30000,
+            });
           });
-          lat = pos.coords.latitude;
-          lng = pos.coords.longitude;
-          locationAddress = `Active GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+          const rawLat = pos.coords.latitude;
+          const rawLng = pos.coords.longitude;
+          if (
+            Number.isFinite(rawLat) &&
+            Number.isFinite(rawLng) &&
+            rawLat >= -90 &&
+            rawLat <= 90 &&
+            rawLng >= -180 &&
+            rawLng <= 180
+          ) {
+            lat = rawLat;
+            lng = rawLng;
+            locationAddress = `Active GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+          }
         } catch {
           // Leave coordinates undefined when GPS is unavailable
         }
