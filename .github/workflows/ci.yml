@@ -66,7 +66,8 @@ jobs:
       # 5. Prediction smoke test
       - name: Prediction Smoke Test
         if: steps.acquire_model.outputs.available == 'true'
-        run: .venv/bin/python backend/ml/predict.py '{"hour_of_day": 22, "is_night": 1, "lighting_score": 40}'
+        run: |
+          .venv/bin/python backend/ml/predict.py '{"hour_of_day": 22, "is_night": 1, "lighting_score": 40}'
 
       # 6. Application build & JS/TS checks
       - name: Setup Node.js
