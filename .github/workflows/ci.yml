@@ -23,6 +23,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # 1. Dependency installation
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -35,12 +36,39 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install --upgrade pip
           .venv/bin/pip install -r requirements.txt
+
+      # 2. Unit tests (independent of production .joblib binary)
       - name: Run Python Governance & ML Unit Tests
         run: |
           .venv/bin/python -m unittest discover -s backend/ml/tests -p "test_*.py" -v
           .venv/bin/python -c "import sys; sys.path.insert(0, 'backend/ml'); from config import get_ml_config; get_ml_config()"
-          .venv/bin/python backend/ml/predict.py '{"hour_of_day": 22, "is_night": 1, "lighting_score": 40}'
 
+      # 3. Model artifact acquisition
+      - name: Model Artifact Acquisition
+        id: acquire_model
+        env:
+          MODEL_ARTIFACT_URL: ${{ secrets.MODEL_ARTIFACT_URL }}
+        run: |
+          RESULT=$(.venv/bin/python backend/ml/artifact_manager.py --action acquire)
+          echo "$RESULT"
+          if echo "$RESULT" | grep -q '"MODEL_ARTIFACT_UNAVAILABLE"'; then
+            echo "::warning::Model artifact unavailable (MODEL_ARTIFACT_URL secret not configured). Artifact validation and inference smoke test will be marked unavailable."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 4. Artifact validation
+      - name: Artifact Validation
+        if: steps.acquire_model.outputs.available == 'true'
+        run: .venv/bin/python backend/ml/artifact_manager.py --action validate
+
+      # 5. Prediction smoke test
+      - name: Prediction Smoke Test
+        if: steps.acquire_model.outputs.available == 'true'
+        run: .venv/bin/python backend/ml/predict.py '{"hour_of_day": 22, "is_night": 1, "lighting_score": 40}'
+
+      # 6. Application build & JS/TS checks
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -69,3 +97,19 @@ jobs:
 
       - name: Build Application
         run: npm run build
+
+      # 7. Deployment readiness report
+      - name: Deployment Readiness Summary
+        run: |
+          echo "Unit tests: PASSED"
+          if [ "${{ steps.acquire_model.outputs.available }}" = "true" ]; then
+            echo "Artifact acquisition: PASSED"
+            echo "Artifact validation: PASSED"
+            echo "Prediction smoke test: PASSED"
+            echo "Deployment readiness: PASSED"
+          else
+            echo "Artifact acquisition: MODEL_ARTIFACT_UNAVAILABLE (set MODEL_ARTIFACT_URL secret for full ML inference readiness)"
+            echo "Artifact validation: SKIPPED (artifact unavailable)"
+            echo "Prediction smoke test: SKIPPED (artifact unavailable)"
+            echo "Deployment readiness: PARTIAL (Application build passed; ML artifact unavailable)"
+          fi

@@ -21,6 +21,7 @@ from typing import Dict, Any
 
 from config import get_ml_config
 from dataset_loader import FEATURE_COLUMNS, BASE_DIR
+from artifact_manager import validate_model_artifact
 
 _ML_CONFIG = get_ml_config()
 MODEL_DIR = str(_ML_CONFIG.models_dir)
@@ -34,13 +35,7 @@ def load_model():
     if _model_cache is not None:
         return _model_cache
 
-    if not os.path.exists(MODEL_ARTIFACT_PATH):
-        raise FileNotFoundError(
-            f"Required model artifact not found at '{MODEL_ARTIFACT_PATH}'. "
-            "Automated background retraining during inference is disabled to preserve reproducible artifacts."
-        )
-
-    _model_cache = joblib.load(MODEL_ARTIFACT_PATH)
+    _model_cache = validate_model_artifact(MODEL_ARTIFACT_PATH)
     return _model_cache
 
 
