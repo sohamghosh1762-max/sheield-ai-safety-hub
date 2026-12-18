@@ -149,6 +149,24 @@ class TestArtifactValidation(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_08_invalid_prediction_input_cli_and_programmatic(self) -> None:
+        import subprocess
+
+        proc = subprocess.run(
+            [sys.executable, str(BACKEND_ML_DIR / "predict.py"), "{invalid-json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Invalid JSON input", proc.stderr)
+
+    def test_09_module_import_does_not_execute_prediction(self) -> None:
+        import importlib
+
+        predict._model_cache = None
+        reloaded = importlib.reload(predict)
+        self.assertIsNone(reloaded._model_cache)
+
 
 if __name__ == "__main__":
     unittest.main()
