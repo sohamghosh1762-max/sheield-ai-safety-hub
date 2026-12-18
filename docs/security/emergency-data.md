@@ -8,8 +8,19 @@ This document outlines safeguards protecting emergency contacts, medical records
 
 The `User` entity contains critical emergency data that requires specialized isolation:
 
-- `emergency_contacts`: JSON array of trusted contacts (Names, Phone Numbers, Relationships).
+- `emergency_contacts`: JSON array of trusted contacts (Names, Phone Numbers, Optional Emails, Relationships).
 - `medical_blood_group`, `medical_allergies`, `medical_conditions`, `medical_notes`: Critical health records for first responders.
+- `SosAlert.location_address`: Emergency location address stored on SOS incident records.
+- `SheiMessage.content`: User and assistant messages in SHEI Safety Companion conversations.
+
+---
+
+## Application-Level Encryption (`ENCRYPTION_SECRET`)
+
+- **Algorithm**: Authenticated `AES-256-GCM` (`src/lib/crypto.server.ts`) with a unique random 96-bit IV per encryption operation and 128-bit authentication tag (`iv:tag:ciphertext`).
+- **Key Derivation & Validation**: 64-character hex `ENCRYPTION_SECRET` values are decoded directly into a full 256-bit (32-byte) key (`Buffer.from(raw, "hex")`); non-hex secrets (`>= 32` characters) are hashed via SHA-256. `src/lib/env.server.ts` enforces presence and strength at startup in non-test environments, and `validateEncryptionConfig()` checks configuration without logging secrets.
+- **Tamper Detection**: `decryptFieldStrict()` rejects modified ciphertext or invalid authentication tags, while `decryptField()` fails closed (`null`) for corrupted payloads and preserves compatibility with legacy plaintext records.
+- **FCM Tokens**: `FcmDeviceRegistration.fcm_token` is stored securely on the server and masked (`token_masked`) in API responses rather than encrypted in a way that would block Firebase HTTP v1 dispatch.
 
 ---
 

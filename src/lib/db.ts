@@ -530,7 +530,10 @@ export function getPrismaClient(): PrismaClient {
     throw new Error("db.ts is a server-only module and cannot be accessed in the browser.");
   }
 
-  if (!globalForPrisma[GLOBAL_PRISMA_KEY]) {
+  if (
+    !globalForPrisma[GLOBAL_PRISMA_KEY] ||
+    !(globalForPrisma[GLOBAL_PRISMA_KEY] as any).sheiConversation
+  ) {
     globalForPrisma[GLOBAL_PRISMA_KEY] = createPrismaClient();
   }
 

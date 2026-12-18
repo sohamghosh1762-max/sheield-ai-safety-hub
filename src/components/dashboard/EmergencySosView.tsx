@@ -20,9 +20,20 @@ import {
   getActiveSosAlert,
   getSosHistory,
   getSosConfigStatus,
+  getSosNotificationDiagnostics,
+  getEmergencyContactsPushStatus,
 } from "@/lib/emergency-sos.server";
-import { listFcmDevices, registerFcmDevice, unregisterFcmDevice } from "@/lib/fcm-devices.server";
-import { requestFcmDeviceToken } from "@/lib/firebase";
+import {
+  listFcmDevices,
+  registerFcmDevice,
+  unregisterFcmDevice,
+  sendTestFcmNotification,
+} from "@/lib/fcm-devices.server";
+import {
+  requestFcmDeviceToken,
+  refreshFcmTokenSilently,
+  subscribeForegroundFcmMessages,
+} from "@/lib/firebase";
 import {
   storeContactsOffline,
   queueOfflineSosEvent,
@@ -55,8 +66,15 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
     configured: boolean;
     missingVariables: string[];
   } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<any>(null);
+  const [contactsPushStatus, setContactsPushStatus] = useState<any[]>([]);
   const [isRegisteringDevice, setIsRegisteringDevice] = useState(false);
-  const [selectedContactPhone, setSelectedContactPhone] = useState("");
+  const [isTestingPush, setIsTestingPush] = useState(false);
+  const [permissionStatus, setPermissionStatus] = useState<string>(
+    typeof window !== "undefined" && "Notification" in window
+      ? Notification.permission
+      : "unsupported",
+  );
 
   const savedContacts: Array<{ id?: string; name: string; phone: string; relationship?: string }> =
     Array.isArray(dbUser?.emergency_contacts) && dbUser.emergency_contacts.length > 0
@@ -117,16 +135,23 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
   const loadData = async () => {
     try {
       setLoading(true);
-      const [active, past, devices, cfg] = await Promise.all([
+      if (typeof window !== "undefined" && "Notification" in window) {
+        setPermissionStatus(Notification.permission);
+      }
+      const [active, past, devices, cfg, diag, contactStatuses] = await Promise.all([
         getActiveSosAlert(),
         getSosHistory(),
         listFcmDevices().catch(() => []),
         getSosConfigStatus().catch(() => null),
+        getSosNotificationDiagnostics().catch(() => null),
+        getEmergencyContactsPushStatus().catch(() => []),
       ]);
       setActiveAlert(active);
       setHistory(past || []);
       setFcmDevices(devices || []);
       setFcmConfig(cfg);
+      setDiagnostics(diag);
+      setContactsPushStatus(Array.isArray(contactStatuses) ? contactStatuses : []);
     } catch (e) {
       console.error(e);
       toast.error("Failed to load SOS status.");
@@ -139,27 +164,59 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
     setIsRegisteringDevice(true);
     try {
       const tokenRes = await requestFcmDeviceToken();
+      if (typeof window !== "undefined" && "Notification" in window) {
+        setPermissionStatus(Notification.permission);
+      }
       if (!tokenRes.token) {
         toast.error(tokenRes.error || "Could not obtain FCM device token.");
         return;
       }
-      const selectedContact = savedContacts.find((c) => c.phone === selectedContactPhone);
       await registerFcmDevice({
         data: {
           fcmToken: tokenRes.token,
           platform: "web",
           deviceLabel:
             typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 60) : "Web Browser",
-          contactId: selectedContact?.id,
-          contactPhone: selectedContact?.phone,
         },
       });
-      toast.success("Device registered for Firebase Cloud Messaging emergency alerts.");
+      toast.success("Push notifications enabled for this device.");
       loadData();
     } catch (err: any) {
       toast.error(err?.message || "Failed to register device for FCM.");
     } finally {
       setIsRegisteringDevice(false);
+    }
+  };
+
+  const handleDisablePushAlerts = async () => {
+    setIsRegisteringDevice(true);
+    try {
+      for (const dev of fcmDevices) {
+        await unregisterFcmDevice({ data: { deviceId: dev.id } });
+      }
+      toast.info("Push alerts disabled for this account's registered device(s).");
+      loadData();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to disable push alerts.");
+    } finally {
+      setIsRegisteringDevice(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    setIsTestingPush(true);
+    try {
+      const res = await sendTestFcmNotification();
+      if (res.sentCount > 0) {
+        toast.success(`Test push notification accepted by Firebase (${res.sentCount} device(s)).`);
+      } else {
+        toast.error(res.lastError || "Test push notification failed.");
+      }
+      loadData();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to dispatch test notification.");
+    } finally {
+      setIsTestingPush(false);
     }
   };
 
@@ -193,6 +250,51 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
     loadData();
     refreshOfflineQueue();
 
+    let active = true;
+    let unsubscribeFcm: (() => void) | undefined;
+
+    // Silently refresh and re-register FCM token when permission is already granted
+    refreshFcmTokenSilently().then(async (token) => {
+      if (!active || !token) return;
+      try {
+        await registerFcmDevice({
+          data: {
+            fcmToken: token,
+            platform: "web",
+            deviceLabel:
+              typeof navigator !== "undefined"
+                ? `${navigator.platform || "Web"} Browser`
+                : "Web Browser",
+          },
+        });
+        if (active) {
+          const devicesRes = await listFcmDevices();
+          if (active && Array.isArray(devicesRes)) {
+            setFcmDevices(devicesRes);
+          }
+        }
+      } catch {
+        // Silent refresh errors should not interrupt the user
+      }
+    });
+
+    // Listen for foreground FCM SOS notifications while the dashboard is open
+    subscribeForegroundFcmMessages((payload) => {
+      if (!active) return;
+      const title = payload.title || "EMERGENCY SOS ALERT";
+      const body =
+        payload.body ||
+        "An emergency SOS alert has been triggered. Please check SHEield AI immediately.";
+      toast.error(`${title}: ${body}`, { duration: 10000 });
+      loadData();
+    }).then((unsub) => {
+      if (active) {
+        unsubscribeFcm = unsub;
+      } else {
+        unsub();
+      }
+    });
+
     const handleOnline = () => {
       setIsOnline(true);
       syncOfflineQueueRef.current();
@@ -202,6 +304,8 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
     return () => {
+      active = false;
+      unsubscribeFcm?.();
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
     };
@@ -291,27 +395,27 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
       });
 
       setActiveAlert(res.alert);
-      const status = res.deliveryStatus || res.alert?.delivery_status;
-      if (status === "FCM_ACCEPTED") {
-        toast.success(
-          triggerType === "SILENT"
-            ? "Silent SOS recorded. FCM accepted push notification for registered contact device(s)."
-            : "🚨 SOS recorded. FCM accepted push notification for registered contact device(s).",
-          { duration: 6000 },
-        );
-      } else if (status === "PARTIALLY_SENT") {
-        toast.warning(
-          "SOS recorded. FCM accepted push alert for some devices, but other contacts have no registered device or failed.",
-          { duration: 7000 },
-        );
-      } else if (status === "AWAITING_CONFIGURATION") {
-        toast.warning(
-          "SOS alert saved to database, but emergency contacts or Firebase Admin FCM credentials are not configured.",
-          { duration: 7000 },
-        );
+      const notifStatus = (res as any).notificationStatus;
+      const status = res.deliveryStatus || (res as any).alert?.delivery_status;
+      const contactsRes: any[] = Array.isArray(res.contactsNotified) ? res.contactsNotified : [];
+      const anyContactHasAccount = contactsRes.some((c) => c?.hasRegisteredAccount);
+
+      if (notifStatus === "NOTIFICATION_ACCEPTED" || status === "FCM_ACCEPTED") {
+        toast.success("SOS notification successfully dispatched.", { duration: 6000 });
+      } else if (notifStatus === "PARTIALLY_ACCEPTED" || status === "PARTIALLY_SENT") {
+        toast.warning("Emergency contact has not enabled push notifications.", { duration: 7000 });
+      } else if (notifStatus === "NO_REGISTERED_RECIPIENT_DEVICES") {
+        if (anyContactHasAccount) {
+          toast.warning("Emergency contact has not enabled push notifications.", { duration: 8000 });
+        } else {
+          toast.info("SOS saved, awaiting contact registration.", { duration: 8000 });
+        }
+      } else if (notifStatus === "NOTIFICATION_PENDING" || status === "AWAITING_CONFIGURATION") {
+        toast.info("SOS saved, awaiting contact registration.", { duration: 7000 });
       } else {
+        const firstErr = contactsRes.find((c) => c?.error)?.error;
         toast.error(
-          "SOS alert saved to database, but FCM push notifications could not be sent (no registered contact devices or dispatch failed).",
+          firstErr ? `Firebase dispatch failed: ${firstErr}` : "Firebase dispatch failed.",
           { duration: 7000 },
         );
       }
@@ -570,29 +674,66 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
             <div className="space-y-2">
               {savedContacts.length > 0 ? (
                 savedContacts.map((c, idx) => {
-                  const norm = c.phone.replace(/\D/g, "").slice(-10);
-                  const hasDevice = fcmDevices.some(
-                    (d) => (c.id && d.contact_id === c.id) || (norm && d.contact_phone === norm),
+                  const statusEntry = contactsPushStatus.find(
+                    (s) => (c.id && s.id === c.id) || s.phone === c.phone,
                   );
+                  const hasAccount = Boolean(statusEntry?.hasRegisteredAccount);
+                  const hasPush = Boolean(statusEntry?.hasPushDevice);
                   return (
                     <div
                       key={c.id || idx}
-                      className="flex items-center justify-between p-2.5 rounded-xl bg-gray-50 border border-gray-100 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-gray-50 border border-gray-100 text-xs"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <span className="font-bold text-[#302139]">{c.name}</span>
                         <span className="text-[10px] text-muted-foreground ml-2">
                           ({c.relationship || "Contact"})
                         </span>
                         <span className="block text-[10px] text-gray-500 font-mono">{c.phone}</span>
+                        {(c as any).email && (
+                          <span className="block text-[10px] text-gray-500">{(c as any).email}</span>
+                        )}
                       </div>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          hasDevice ? "bg-emerald-50 text-emerald-700" : "bg-gray-200 text-gray-600"
-                        }`}
-                      >
-                        {hasDevice ? "Push Ready" : "No Push Device"}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            hasAccount
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-blue-50 text-blue-700"
+                          }`}
+                        >
+                          {hasAccount ? "SHEield Account" : "No Account"}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            hasPush
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-amber-50 text-amber-700"
+                          }`}
+                        >
+                          {hasPush
+                            ? `Push Enabled (${statusEntry?.activeDeviceCount || 1})`
+                            : "Push Not Enabled"}
+                        </span>
+                        {!hasAccount && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const signupUrl =
+                                typeof window !== "undefined"
+                                  ? `${window.location.origin}/signup`
+                                  : "/signup";
+                              navigator.clipboard?.writeText(
+                                `Hi ${c.name}, I added you as my emergency contact on SHEield AI. Please create an account and enable Push Alerts under SOS Emergency: ${signupUrl}`,
+                              );
+                              toast.success(`Invite copied for ${c.name}.`);
+                            }}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#F7E6EC] text-[#54204E] hover:bg-[#efd4de] cursor-pointer"
+                          >
+                            Invite
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })
@@ -603,32 +744,63 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
               )}
             </div>
 
-            <div className="pt-2 border-t border-gray-100 space-y-2">
-              <span className="text-[11px] font-semibold text-gray-600 block">
-                Register This Browser for Push Alerts ({fcmDevices.length} active)
-              </span>
-              <div className="flex gap-2">
-                {savedContacts.length > 0 && (
-                  <select
-                    value={selectedContactPhone}
-                    onChange={(e) => setSelectedContactPhone(e.target.value)}
-                    className="flex-1 rounded-xl border border-gray-200 px-2.5 py-1.5 text-xs bg-white"
-                  >
-                    <option value="">Link to my account</option>
-                    {savedContacts.map((c, i) => (
-                      <option key={c.id || i} value={c.phone}>
-                        Link to {c.name} ({c.phone})
-                      </option>
-                    ))}
-                  </select>
-                )}
+            {/* Emergency Notification Settings */}
+            <div className="pt-3 border-t border-gray-100 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-[#302139]">
+                  Emergency Notification Settings
+                </span>
                 <button
                   type="button"
-                  onClick={handleRegisterCurrentDevice}
+                  role="switch"
+                  aria-checked={fcmDevices.length > 0}
                   disabled={isRegisteringDevice}
-                  className="px-3 py-1.5 rounded-xl bg-[#6D2E5B] text-white text-xs font-bold hover:bg-[#582449] disabled:opacity-50 transition cursor-pointer"
+                  onClick={
+                    fcmDevices.length > 0 ? handleDisablePushAlerts : handleRegisterCurrentDevice
+                  }
+                  className={`px-3 py-1 rounded-full text-[11px] font-bold transition cursor-pointer disabled:opacity-50 ${
+                    fcmDevices.length > 0
+                      ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                      : "bg-[#6D2E5B] text-white hover:bg-[#582449]"
+                  }`}
                 >
-                  {isRegisteringDevice ? "Registering..." : "Enable Push"}
+                  {isRegisteringDevice
+                    ? "Updating..."
+                    : fcmDevices.length > 0
+                      ? "Push Alerts: ON"
+                      : "Enable Push Alerts"}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[10px] text-gray-600 bg-[#FFF9F6] p-2.5 rounded-xl border border-[#6D2E5B]/10">
+                <div>
+                  <span className="text-gray-400 block">Permission Status</span>
+                  <span className="font-bold uppercase">{permissionStatus}</span>
+                </div>
+                <div>
+                  <span className="text-gray-400 block">Device Status</span>
+                  <span className="font-bold">
+                    {fcmDevices.length > 0
+                      ? `Registered (${fcmDevices.length})`
+                      : "Not Registered"}
+                  </span>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-gray-400 block">Last Successful Registration</span>
+                  <span className="font-mono">
+                    {fcmDevices[0]?.last_seen_at
+                      ? new Date(fcmDevices[0].last_seen_at).toLocaleString()
+                      : "—"}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSendTestPush}
+                  disabled={isTestingPush || fcmDevices.length === 0}
+                  className="px-3 py-1.5 rounded-xl border border-[#6D2E5B]/20 text-[#54204E] text-xs font-bold hover:bg-[#FFF5F2] disabled:opacity-50 transition cursor-pointer"
+                >
+                  {isTestingPush ? "Sending Test..." : "Test Notification"}
                 </button>
               </div>
               {fcmDevices.length > 0 && (
@@ -656,6 +828,76 @@ export function EmergencySosView({ dbUser }: EmergencySosViewProps) {
           </div>
         </div>
       </div>
+
+      {/* FCM Notification Diagnostics */}
+      {diagnostics && (
+        <div className="bg-white rounded-3xl p-6 border border-[#6D2E5B]/10 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#302139]">
+              <Radio className="h-4 w-4 text-[#6D2E5B]" />
+              FCM Notification Diagnostics
+            </div>
+            {diagnostics.contactsWithRegisteredDevices < diagnostics.totalEmergencyContacts && (
+              <button
+                type="button"
+                onClick={() => {
+                  const inviteUrl =
+                    typeof window !== "undefined"
+                      ? `${window.location.origin}/dashboard?tab=SOS`
+                      : "/dashboard?tab=SOS";
+                  navigator.clipboard?.writeText(
+                    `Please sign in to SHEield AI and enable Push Alerts under SOS Emergency so you receive my emergency SOS notifications: ${inviteUrl}`,
+                  );
+                  toast.success("Contact push-setup invite copied to clipboard.");
+                }}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#F7E6EC] text-[#54204E] hover:bg-[#efd4de] transition cursor-pointer"
+              >
+                Copy Contact Push-Setup Invite
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="p-3 rounded-2xl bg-[#FFF9F6] border border-[#6D2E5B]/10">
+              <div className="text-[#817180]">Emergency Contacts</div>
+              <div className="text-base font-bold text-[#302139] mt-0.5">
+                {diagnostics.totalEmergencyContacts}
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-[#FFF9F6] border border-[#6D2E5B]/10">
+              <div className="text-[#817180]">Registered Accounts</div>
+              <div className="text-base font-bold text-[#302139] mt-0.5">
+                {diagnostics.contactsWithRegisteredAccounts} / {diagnostics.totalEmergencyContacts}
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-[#FFF9F6] border border-[#6D2E5B]/10">
+              <div className="text-[#817180]">Push-Enabled Contacts</div>
+              <div className="text-base font-bold text-[#302139] mt-0.5">
+                {diagnostics.contactsWithRegisteredDevices} / {diagnostics.totalEmergencyContacts}
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-[#FFF9F6] border border-[#6D2E5B]/10">
+              <div className="text-[#817180]">Active / Invalid Tokens</div>
+              <div className="text-base font-bold text-[#302139] mt-0.5">
+                {diagnostics.activeFcmTokens} / {diagnostics.invalidOrInvalidTokens ?? diagnostics.invalidOrInactiveTokens}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6D2E5B]/80 pt-1">
+            <span>
+              Attempts: <strong>{diagnostics.successfulDispatchAttempts}</strong> accepted •{" "}
+              <strong>{diagnostics.failedDispatchAttempts}</strong> failed/unregistered
+            </span>
+            {diagnostics.lastSosIncidentId && (
+              <span className="font-mono">Last Incident: {diagnostics.lastSosIncidentId}</span>
+            )}
+          </div>
+          {diagnostics.lastDispatchError && (
+            <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+              Last dispatch notice: {diagnostics.lastDispatchError}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Past SOS History */}
       <div className="bg-white rounded-3xl p-6 border border-[#6D2E5B]/10 shadow-sm">

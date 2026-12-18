@@ -6,11 +6,15 @@ import {
   executeCancelSos,
   executeResolveSos,
   executeAcknowledgeSosAttempt,
+  executeGetSosDiagnostics,
+  executeGetEmergencyContactsPushStatus,
 } from "../emergency-sos.server.ts";
+import { encryptField } from "../crypto.server.ts";
 import {
   executeRegisterFcmDevice,
   executeUnregisterFcmDevice,
   executeListFcmDevices,
+  executeSendTestFcmNotification,
 } from "../fcm-devices.server.ts";
 import { getFirebaseMessagingStatus } from "../firebase-admin.server.ts";
 
@@ -237,4 +241,123 @@ test("SOS FCM Dispatch - Partial failure, NO_REGISTERED_DEVICE, GPS denied, and 
     reason: "False alarm",
   });
   assert.equal(cancelled.status, "CANCELLED");
+});
+
+test("SOS FCM Dispatch - Resolves two separate emergency contact accounts with encrypted phones via multicast", async () => {
+  const ts = Date.now();
+  const senderId = `sos-sender-${ts}`;
+  const contact1Id = `sos-contact1-${ts}`;
+  const contact2Id = `sos-contact2-${ts}`;
+
+  await seedTestUser(senderId, "+919333300000", [
+    { id: "ec1", name: "Contact One", phone: "+91 93333 11111", relationship: "Sister" },
+    { id: "ec2", name: "Contact Two", phone: "+91 93333 22222", relationship: "Friend" },
+  ]);
+  // Store encrypted phones on contact accounts to verify decryption before phone matching
+  await seedTestUser(contact1Id, encryptField("+919333311111") || "+919333311111", []);
+  await seedTestUser(contact2Id, encryptField("+919333322222") || "+919333322222", []);
+
+  // Register sender's own unbound device (must NOT receive contact SOS alert)
+  await executeRegisterFcmDevice(senderId, {
+    fcmToken: `fcm_sender_own_device_${ts}_abcdef`,
+    platform: "web",
+    deviceLabel: "Sender Browser",
+  });
+  // Register both emergency contacts' own devices
+  await executeRegisterFcmDevice(contact1Id, {
+    fcmToken: `fcm_contact1_device_${ts}_abcdef`,
+    platform: "web",
+    deviceLabel: "Contact 1 Browser",
+  });
+  await executeRegisterFcmDevice(contact2Id, {
+    fcmToken: `fcm_contact2_device_${ts}_abcdef`,
+    platform: "web",
+    deviceLabel: "Contact 2 Browser",
+  });
+
+  const dispatchedTokens: string[] = [];
+  const mockMessaging = {
+    send: async (msg: any) => {
+      dispatchedTokens.push(msg.token);
+      assert.equal(msg.notification.title, "EMERGENCY SOS ALERT");
+      assert.equal(msg.data.type, "SOS_ALERT");
+      assert.equal(msg.data.senderId, senderId);
+      assert.equal(msg.data.action, "OPEN_SOS_DETAILS");
+      return `projects/shield-ai-ddb05/messages/${dispatchedTokens.length}`;
+    },
+  };
+
+  const res = await executeTriggerSos(
+    senderId,
+    { triggerType: "STANDARD", latitude: 22.58, longitude: 88.42 },
+    { messagingClient: mockMessaging },
+  );
+
+  assert.equal(res.notificationStatus, "NOTIFICATION_ACCEPTED");
+  assert.equal(res.deliveryStatus, "FCM_ACCEPTED");
+  assert.equal(dispatchedTokens.length, 2);
+  assert.ok(!dispatchedTokens.includes(`fcm_sender_own_device_${ts}_abcdef`));
+
+  const diag = await executeGetSosDiagnostics(senderId);
+  assert.equal(diag.totalEmergencyContacts, 2);
+  assert.equal(diag.contactsWithRegisteredAccounts, 2);
+  assert.equal(diag.contactsWithRegisteredDevices, 2);
+  assert.equal(diag.lastSosIncidentId, res.alert.id);
+});
+
+test("SOS FCM Dispatch - Resolves contact via email, reports contact push status, and sends test notification", async () => {
+  const ts = Date.now();
+  const accountA = `sos-acc-a-${ts}`;
+  const accountB = `sos-acc-b-${ts}`;
+
+  await seedTestUser(accountA, "+919444400001", [
+    {
+      id: "ec-b",
+      name: "Account B",
+      phone: "+91 94444 99999",
+      email: `${accountB}@example.test`,
+      relationship: "Sister",
+    },
+  ]);
+  await seedTestUser(accountB, "+919444488888", []);
+
+  await executeRegisterFcmDevice(accountB, {
+    fcmToken: `fcm_account_b_token_${ts}_abcdef`,
+    platform: "web",
+    deviceLabel: "Account B Browser",
+  });
+
+  const contactStatus = await executeGetEmergencyContactsPushStatus(accountA);
+  assert.equal(contactStatus.length, 1);
+  assert.equal(contactStatus[0]!.hasRegisteredAccount, true);
+  assert.equal(contactStatus[0]!.hasPushDevice, true);
+
+  let testSent = 0;
+  const testRes = await executeSendTestFcmNotification(accountB, {
+    messagingClient: {
+      send: async (msg: any) => {
+        testSent++;
+        assert.equal(msg.data.type, "TEST_NOTIFICATION");
+        return "test-msg-id";
+      },
+    },
+  });
+  assert.equal(testRes.sentCount, 1);
+  assert.equal(testSent, 1);
+
+  const sosSent: string[] = [];
+  const sosRes = await executeTriggerSos(
+    accountA,
+    { triggerType: "STANDARD" },
+    {
+      messagingClient: {
+        send: async (msg: any) => {
+          sosSent.push(msg.token);
+          return "sos-msg-id";
+        },
+      },
+    },
+  );
+  assert.equal(sosRes.notificationStatus, "NOTIFICATION_ACCEPTED");
+  assert.deepEqual(sosSent, [`fcm_account_b_token_${ts}_abcdef`]);
 });

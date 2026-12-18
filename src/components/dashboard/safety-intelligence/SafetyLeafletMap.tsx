@@ -625,7 +625,14 @@ export const SafetyLeafletMap: React.FC<SafetyLeafletMapProps> = ({
     if (!mapFeatures?.markers) return [];
     let list = mapFeatures.markers;
     if (activeLayer === "heatmap") list = list.filter((m) => m.type === "incident");
-    else if (activeLayer === "safezones") list = list.filter((m) => m.type === "safe_zone");
+    else if (activeLayer === "safezones")
+      list = list.filter(
+        (m) =>
+          m.type === "safe_zone" ||
+          m.type === "police" ||
+          m.type === "hospital" ||
+          m.type === "emergency",
+      );
     else if (activeLayer === "transport") list = list.filter((m) => m.type === "transport");
     else if (activeLayer === "lighting") list = list.filter((m) => m.type === "lighting");
     else if (activeLayer === "reported_incidents") return [];
@@ -981,11 +988,25 @@ export const SafetyLeafletMap: React.FC<SafetyLeafletMapProps> = ({
 
         {/* 5. Geographic Safety Markers */}
         {filteredMarkers.map((marker) => {
-          const isFocused = focusedFeature?.id === marker.id;
+          const isFocused = Boolean(
+            focusedFeature &&
+              (focusedFeature.id === marker.id ||
+                marker.id.endsWith(focusedFeature.id) ||
+                (focusedFeature.title && focusedFeature.title === marker.title)),
+          );
           let icon = incidentIcon;
-          if (marker.type === "safe_zone") icon = safeZoneIcon;
-          else if (marker.type === "lighting") icon = lightingIcon;
-          else if (marker.type === "transport") icon = transportIcon;
+          if (
+            marker.type === "safe_zone" ||
+            marker.type === "police" ||
+            marker.type === "hospital" ||
+            marker.type === "emergency"
+          ) {
+            icon = safeZoneIcon;
+          } else if (marker.type === "lighting") {
+            icon = lightingIcon;
+          } else if (marker.type === "transport") {
+            icon = transportIcon;
+          }
 
           if (isFocused) {
             icon = getFocusedMarkerIcon(marker.type);
@@ -1006,7 +1027,10 @@ export const SafetyLeafletMap: React.FC<SafetyLeafletMapProps> = ({
                   <div className="flex items-center gap-1.5 mb-1.5">
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        marker.type === "safe_zone"
+                        marker.type === "safe_zone" ||
+                        marker.type === "police" ||
+                        marker.type === "hospital" ||
+                        marker.type === "emergency"
                           ? "bg-[#E8F8F0] text-[#26B875] border border-[#C6EFD9]"
                           : marker.type === "lighting"
                             ? "bg-[#FEF7EA] text-[#D97706] border border-[#FDE68A]"
@@ -1017,11 +1041,17 @@ export const SafetyLeafletMap: React.FC<SafetyLeafletMapProps> = ({
                     >
                       {marker.type === "safe_zone"
                         ? "Safe Haven"
-                        : marker.type === "lighting"
-                          ? "Lighting Hazard"
-                          : marker.type === "transport"
-                            ? "Transit Point"
-                            : `${marker.severity} Incident`}
+                        : marker.type === "police"
+                          ? "Police Station"
+                          : marker.type === "hospital"
+                            ? "Hospital / Clinic"
+                            : marker.type === "emergency"
+                              ? "Emergency Service"
+                              : marker.type === "lighting"
+                                ? "Lighting Hazard"
+                                : marker.type === "transport"
+                                  ? "Transit Point"
+                                  : `${marker.severity} Incident`}
                     </span>
                     {marker.verified && (
                       <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#E8F8F0] text-[#26B875]">

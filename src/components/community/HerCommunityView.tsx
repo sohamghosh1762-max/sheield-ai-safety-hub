@@ -84,7 +84,27 @@ export function HerCommunityView({
     reviewNotes: null,
   });
 
-  const [activeTab, setActiveTab] = useState<"FEED" | "CHAT" | "GROUPS" | "SAVED">("FEED");
+  const [activeTab, setActiveTab] = useState<"FEED" | "CHAT" | "GROUPS" | "SAVED">(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("view") === "join-requests") return "GROUPS";
+      if (sp.get("circleId")) return "CHAT";
+    }
+    return "FEED";
+  });
+  const [initialGroupsSubTab] = useState<"MY" | "ALL" | "REQUESTS">(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("view") === "join-requests") return "REQUESTS";
+    }
+    return "MY";
+  });
+  const [initialGroupId] = useState<string | null>(() => {
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("groupId");
+    }
+    return null;
+  });
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
   // Circles & Live chat data
@@ -102,7 +122,12 @@ export function HerCommunityView({
   const [newsLoading, setNewsLoading] = useState(true);
 
   // Selected chat room for deep navigation
-  const [selectedCircleId, setSelectedCircleId] = useState<string | null>(null);
+  const [selectedCircleId, setSelectedCircleId] = useState<string | null>(() => {
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("circleId");
+    }
+    return null;
+  });
 
   // Modals state
   const [guidelinesOpen, setGuidelinesOpen] = useState(false);
@@ -492,6 +517,8 @@ export function HerCommunityView({
           onCircleUpdated={loadCircles}
           onOpenChat={handleSelectCircleToChat}
           isApproved={isApproved}
+          initialSubTab={initialGroupsSubTab}
+          initialFilterGroupId={initialGroupId}
         />
       ) : activeTab === "SAVED" && isApproved ? (
         <CommunitySavedView />

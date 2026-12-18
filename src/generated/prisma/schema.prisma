@@ -1,6 +1,7 @@
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 generator client {
@@ -95,6 +96,8 @@ model User {
   community_profile            CommunityMemberProfile?
   created_community_groups     CommunityGroup[]              @relation("CreatedGroups")
   group_memberships            CommunityGroupMember[]
+  group_join_requests_sent     GroupJoinRequest[]            @relation("GroupJoinRequester")
+  group_join_requests_reviewed GroupJoinRequest[]            @relation("GroupJoinReviewer")
   community_posts              CommunityPost[]
   post_comments                CommunityPostComment[]
   post_reactions               CommunityPostReaction[]
@@ -111,6 +114,7 @@ model User {
   membership_audits_received   CommunityMembershipAuditLog[] @relation("MembershipAuditUser")
   reviewed_incidents           NewsIncident[]                @relation("IncidentReviewer")
   location_confirmed_incidents NewsIncident[]                @relation("IncidentLocationConfirmer")
+  shei_conversations           SheiConversation[]
 
   @@index([role])
   @@index([is_suspended])
@@ -334,13 +338,16 @@ model Report {
 }
 
 model Notification {
-  id         String   @id @default(uuid())
-  user_id    String
-  title      String
-  message    String
-  read       Boolean  @default(false)
-  created_at DateTime @default(now())
-  user       User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  id            String   @id @default(uuid())
+  user_id       String
+  title         String
+  message       String
+  action_label  String?
+  action_url    String?
+  metadata_json Json?
+  read          Boolean  @default(false)
+  created_at    DateTime @default(now())
+  user          User     @relation(fields: [user_id], references: [id], onDelete: Cascade)
 }
 
 model UserPreference {
@@ -492,14 +499,43 @@ model CommunityGroup {
   created_at    DateTime @default(now())
   updated_at    DateTime @updatedAt
 
-  creator     User                     @relation("CreatedGroups", fields: [created_by_id], references: [id], onDelete: Cascade)
-  members     CommunityGroupMember[]
-  posts       CommunityPost[]
-  messages    CommunityChatMessage[]
-  read_states CommunityChatReadState[]
+  creator       User                     @relation("CreatedGroups", fields: [created_by_id], references: [id], onDelete: Cascade)
+  members       CommunityGroupMember[]
+  join_requests GroupJoinRequest[]
+  posts         CommunityPost[]
+  messages      CommunityChatMessage[]
+  read_states   CommunityChatReadState[]
 
   @@index([slug])
   @@index([created_by_id])
+}
+
+enum GroupJoinRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model GroupJoinRequest {
+  id             String                 @id @default(uuid())
+  group_id       String
+  requester_id   String
+  message        String?
+  status         GroupJoinRequestStatus @default(PENDING)
+  reviewed_by_id String?
+  reviewed_at    DateTime?
+  review_notes   String?
+  created_at     DateTime               @default(now())
+  updated_at     DateTime               @updatedAt
+
+  group       CommunityGroup @relation(fields: [group_id], references: [id], onDelete: Cascade)
+  requester   User           @relation("GroupJoinRequester", fields: [requester_id], references: [id], onDelete: Cascade)
+  reviewed_by User?          @relation("GroupJoinReviewer", fields: [reviewed_by_id], references: [id], onDelete: SetNull)
+
+  @@index([group_id, status])
+  @@index([requester_id, status])
+  @@index([created_at])
 }
 
 model CommunityGroupMember {
@@ -1200,4 +1236,263 @@ model NewsletterRateLimit {
   expires_at DateTime
 
   @@index([expires_at])
+}
+
+// ==============================================================================
+// SHEI — AI Safety Companion Conversations
+// ==============================================================================
+model SheiConversation {
+  id         String        @id @default(uuid())
+  user_id    String
+  user       User          @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  title      String        @default("New Safety Conversation")
+  risk_level String        @default("NORMAL") // NORMAL | ELEVATED | EMERGENCY
+  created_at DateTime      @default(now())
+  updated_at DateTime      @updatedAt
+  messages   SheiMessage[]
+
+  @@index([user_id, updated_at])
+}
+
+model SheiMessage {
+  id                String           @id @default(uuid())
+  conversation_id   String
+  conversation      SheiConversation @relation(fields: [conversation_id], references: [id], onDelete: Cascade)
+  role              String // user | assistant
+  content           String
+  intent            String? // EMERGENCY | FOLLOWING | HARASSMENT | SAFE_ROUTE | PRIVACY | GENERAL
+  risk_level        String           @default("NORMAL")
+  ai_provider       String?
+  suggested_actions Json?
+  created_at        DateTime         @default(now())
+
+  @@index([conversation_id, created_at])
+}
+
+// ==============================================================================
+// Safety Intelligence & XGBoost Route Risk Architecture
+// ==============================================================================
+model DatasetImport {
+  id              String               @id @default(uuid())
+  source_name     String
+  file_format     String // CSV | JSON
+  reporting_year  Int?
+  state_name      String?
+  dataset_version String?
+  total_rows      Int
+  valid_rows      Int
+  duplicate_rows  Int                  @default(0)
+  rejected_rows   Int                  @default(0)
+  missing_values  Json?
+  column_mapping  Json?
+  status          String               @default("PENDING_REVIEW") // PENDING_REVIEW | APPROVED | REJECTED | IMPORTED
+  approved_by_id  String?
+  approved_at     DateTime?
+  created_at      DateTime             @default(now())
+  incidents       SafetyIncident[]
+  ncrb_records    NcrbCrimeStatistic[]
+
+  @@index([status, created_at])
+}
+
+model SafetyIncident {
+  id                  String         @id @default(uuid())
+  dataset_import_id   String?
+  dataset_import      DatasetImport? @relation(fields: [dataset_import_id], references: [id], onDelete: SetNull)
+  source_name         String
+  original_record_id  String?
+  crime_category      String
+  crime_subcategory   String?
+  severity            String         @default("MODERATE") // LOW | MODERATE | HIGH | CRITICAL
+  latitude            Float?
+  longitude           Float?
+  district            String?
+  city                String?
+  state               String?
+  locality            String?
+  location_precision  String         @default("UNKNOWN") // LOCALITY | CITY | DISTRICT | STATE | UNKNOWN
+  verification_status String         @default("UNVERIFIED") // VERIFIED | UNVERIFIED
+  incident_date       DateTime
+  reporting_date      DateTime?
+  ingested_at         DateTime       @default(now())
+
+  @@index([latitude, longitude])
+  @@index([verification_status, incident_date])
+  @@index([crime_category])
+  @@index([district, state])
+}
+
+model RouteAnalysis {
+  id                String   @id @default(uuid())
+  user_id           String?
+  origin_label      String
+  destination_label String
+  route_count       Int
+  model_version     String?
+  data_coverage     String
+  summary_json      Json?
+  created_at        DateTime @default(now())
+
+  @@index([user_id, created_at])
+}
+
+model SafetyNotification {
+  id            String   @id @default(uuid())
+  user_id       String
+  title         String
+  message       String
+  source_info   String?
+  incident_date String?
+  is_read       Boolean  @default(false)
+  created_at    DateTime @default(now())
+
+  @@index([user_id, is_read, created_at])
+}
+
+model NcrbCrimeStatistic {
+  id                       String         @id @default(uuid())
+  dataset_import_id        String?
+  dataset_import           DatasetImport? @relation(fields: [dataset_import_id], references: [id], onDelete: SetNull)
+  record_hash              String         @unique
+  year                     Int
+  state_name               String
+  district_name_source     String
+  district_name_normalized String
+  district_lgd_code        String?
+  reporting_unit           String
+  unit_type                String
+  dataset_family           String
+  priority_level           String?
+  crime_category           String
+  crime_head_source        String
+  crime_head_normalized    String
+  legal_framework          String?
+  legal_act                String?
+  legal_section            String?
+  legal_mapping_status     String?
+  measurement_type         String
+  victim_gender            String?
+  victim_age_group         String?
+  count_value              Int
+  count_unit               String         @default("Cases")
+  source_file              String
+  source_sheet             String?
+  source_row               Int?
+  data_status              String         @default("VALIDATED") // VALIDATED | REQUIRES_REVIEW | INVALID
+  created_at               DateTime       @default(now())
+
+  @@index([year, state_name])
+  @@index([district_name_normalized])
+  @@index([dataset_family])
+  @@index([crime_category])
+  @@index([data_status])
+}
+
+model AdministrativeUnit {
+  id                         String                            @id @default(uuid())
+  lgd_code                   Int
+  state_lgd_code             Int
+  state_name                 String
+  district_lgd_code          Int?
+  district_name              String?
+  subdistrict_lgd_code       Int?
+  subdistrict_name           String?
+  admin_unit_original_name   String
+  admin_unit_normalized_name String
+  admin_level                String // STATE | DISTRICT | SUB_DISTRICT
+  admin_unit_type            String // State | District | Sub-District
+  census_2001_code           Int?
+  census_2011_code           Int?
+  snapshot_date              String
+  verification_status        String                            @default("UNVERIFIED")
+  record_status              String?
+  effective_from             String?
+  effective_to               String?
+  source_filename            String
+  source_sheet               String?
+  source_row                 Int?
+  source_modified_date       String?
+  hierarchy_valid            Boolean                           @default(true)
+  created_at                 DateTime                          @default(now())
+  updated_at                 DateTime                          @updatedAt
+  aliases                    AdministrativeAlias[]
+  mappings                   AdministrativeMapping[]
+  boundaries                 AdministrativeBoundaryReference[]
+
+  @@unique([admin_level, lgd_code, snapshot_date])
+  @@index([lgd_code])
+  @@index([state_lgd_code])
+  @@index([district_lgd_code])
+  @@index([subdistrict_lgd_code])
+  @@index([admin_unit_normalized_name])
+  @@index([verification_status])
+}
+
+model AdministrativeAlias {
+  id                     String             @id @default(uuid())
+  administrative_unit_id String
+  administrative_unit    AdministrativeUnit @relation(fields: [administrative_unit_id], references: [id], onDelete: Cascade)
+  alias_original         String
+  normalized_alias       String
+  source_system          String // NCRB | CENSUS_2011 | WB_GAZETTE | LGD
+  review_status          String             @default("APPROVED")
+  evidence_source        String?
+  created_at             DateTime           @default(now())
+
+  @@unique([administrative_unit_id, normalized_alias, source_system])
+  @@index([normalized_alias])
+}
+
+model AdministrativeMapping {
+  id                     String                        @id @default(uuid())
+  source_system          String // NCRB | CENSUS | GEOJSON | OTHER
+  source_record_key      String
+  source_name            String
+  source_normalized_name String
+  source_unit_type       String?
+  target_level           String // STATE | DISTRICT | SUB_DISTRICT
+  administrative_unit_id String?
+  administrative_unit    AdministrativeUnit?           @relation(fields: [administrative_unit_id], references: [id], onDelete: SetNull)
+  matched_lgd_code       Int?
+  matching_method        String?
+  confidence_score       Float                         @default(0.0)
+  mapping_status         String // EXACT | REVIEWED | CANDIDATE | AMBIGUOUS | UNMATCHED | EXCLUDED
+  review_status          String
+  evidence_source        String?
+  candidates_json        String?
+  created_at             DateTime                      @default(now())
+  updated_at             DateTime                      @updatedAt
+  reviews                AdministrativeMappingReview[]
+
+  @@unique([source_system, source_record_key, target_level])
+  @@index([mapping_status])
+  @@index([matched_lgd_code])
+}
+
+model AdministrativeMappingReview {
+  id                        String                @id @default(uuid())
+  administrative_mapping_id String
+  administrative_mapping    AdministrativeMapping @relation(fields: [administrative_mapping_id], references: [id], onDelete: Cascade)
+  reviewer_id               String?
+  decision                  String // APPROVED | REJECTED | EXCLUDED | NEEDS_INFO
+  notes                     String?
+  reviewed_at               DateTime              @default(now())
+
+  @@index([administrative_mapping_id])
+}
+
+model AdministrativeBoundaryReference {
+  id                     String             @id @default(uuid())
+  administrative_unit_id String
+  administrative_unit    AdministrativeUnit @relation(fields: [administrative_unit_id], references: [id], onDelete: Cascade)
+  boundary_vintage       String
+  geometry_source        String
+  geometry_valid         Boolean            @default(false)
+  feature_lgd_code       Int?
+  validation_status      String             @default("PENDING_BOUNDARY_IMPORT")
+  validation_notes       String?
+  created_at             DateTime           @default(now())
+
+  @@unique([administrative_unit_id, boundary_vintage])
+  @@index([feature_lgd_code])
 }

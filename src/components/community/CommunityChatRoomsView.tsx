@@ -16,6 +16,8 @@ import {
   sendGroupChatMessage,
   toggleBlockMember,
 } from "@/lib/her-community.server";
+import { requestToJoinGroup, cancelGroupJoinRequest } from "@/lib/group-join-requests.server";
+import { GroupJoinRequestModal } from "./GroupJoinRequestModal";
 import { toast } from "sonner";
 import { formatDistanceToNow } from "date-fns";
 
@@ -24,8 +26,11 @@ interface ChatCircle {
   name: string;
   slug: string;
   description: string;
+  isDemoGroup?: boolean;
   memberCount: number;
   isMember: boolean;
+  joinRequestStatus?: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | null;
+  pendingRequestId?: string | null;
   unreadCount: number;
 }
 
@@ -60,6 +65,8 @@ export function CommunityChatRoomsView({
   const [inputMessage, setInputMessage] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [openMsgMenuId, setOpenMsgMenuId] = useState<string | null>(null);
+  const [requestModalGroup, setRequestModalGroup] = useState<ChatCircle | null>(null);
+  const [requestSubmitting, setRequestSubmitting] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isFetchingRef = useRef(false);
@@ -202,7 +209,11 @@ export function CommunityChatRoomsView({
                     {c.name}
                   </span>
                   <span className="text-[10px] text-[#8B5B7D] block truncate">
-                    {c.isMember ? `${c.memberCount} members` : "Not joined"}
+                    {c.isMember
+                      ? `${c.memberCount} members`
+                      : c.joinRequestStatus === "PENDING"
+                        ? "Request Pending"
+                        : "Not joined"}
                   </span>
                 </div>
                 {!c.isMember && <Lock className="h-3 w-3 text-[#8B5B7D] shrink-0" />}
@@ -240,12 +251,51 @@ export function CommunityChatRoomsView({
               Select a room to begin chatting.
             </div>
           ) : !activeCircle.isMember ? (
-            <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2">
-              <Lock className="h-8 w-8 text-[#5C1D4A]" />
+            <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-3">
+              <div className="h-12 w-12 rounded-2xl bg-[#FAF1F6] border border-[#EDCFDD] flex items-center justify-center">
+                <Lock className="h-6 w-6 text-[#5C1D4A]" />
+              </div>
               <h4 className="font-serif text-base font-bold text-[#4A1535]">Room is Protected</h4>
               <p className="text-xs text-[#7A4C6D] max-w-sm">
-                You must join "{activeCircle.name}" to view messages and coordinate with members.
+                You must be an approved member of &ldquo;{activeCircle.name}&rdquo; to view messages
+                and coordinate with members.
               </p>
+              {activeCircle.joinRequestStatus === "PENDING" ? (
+                <div className="flex flex-col items-center gap-2 pt-1">
+                  <span className="px-3 py-1 rounded-full text-[10px] font-bold uppercase bg-amber-50 text-amber-800 border border-amber-200">
+                    Request Pending
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!activeCircle.pendingRequestId) return;
+                      if (!confirm(`Cancel your pending request to join "${activeCircle.name}"?`))
+                        return;
+                      try {
+                        await cancelGroupJoinRequest({
+                          data: { requestId: activeCircle.pendingRequestId },
+                        });
+                        toast.success("Join request cancelled.");
+                        onRefreshCircles();
+                      } catch (err: any) {
+                        toast.error(err.message || "Could not cancel request.");
+                        onRefreshCircles();
+                      }
+                    }}
+                    className="px-4 py-1.5 rounded-full border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100 transition cursor-pointer"
+                  >
+                    Cancel Request
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setRequestModalGroup(activeCircle)}
+                  className="px-5 py-2 rounded-full bg-[#5C1D4A] text-white text-xs font-semibold hover:bg-[#4A1535] transition cursor-pointer"
+                >
+                  Request to Join
+                </button>
+              )}
             </div>
           ) : loading ? (
             <div className="h-full flex items-center justify-center text-xs text-[#8B5B7D] gap-2">
@@ -377,6 +427,27 @@ export function CommunityChatRoomsView({
           </form>
         )}
       </div>
+
+      <GroupJoinRequestModal
+        group={requestModalGroup}
+        submitting={requestSubmitting}
+        onClose={() => setRequestModalGroup(null)}
+        onSubmit={async (groupId, message) => {
+          setRequestSubmitting(true);
+          try {
+            const res = await requestToJoinGroup({ data: { groupId, message } });
+            if (res.success) {
+              toast.success("Join request sent! Awaiting creator/administrator approval.");
+              setRequestModalGroup(null);
+              onRefreshCircles();
+            }
+          } catch (err: any) {
+            toast.error(err.message || "Could not send join request.");
+          } finally {
+            setRequestSubmitting(false);
+          }
+        }}
+      />
     </div>
   );
 }

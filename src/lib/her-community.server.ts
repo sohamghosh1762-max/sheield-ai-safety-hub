@@ -534,8 +534,10 @@ async function ensureDefaultCommunityCircles(db: any, adminUserId?: string) {
 export const getCommunityCircles = createServerFn({ method: "GET" }).handler(async () => {
   try {
     const { db } = await import("./db");
+    const { isAdminPortalRole } = await import("./admin-rbac");
+    const { isDemoGroupRecord } = await import("./group-join-requests-impl.server");
     const userId = await getAuthUserId();
-    await requireApprovedMember(db, userId);
+    const auth = await requireApprovedMember(db, userId);
 
 
     await ensureDefaultCommunityCircles(db, userId);
@@ -543,6 +545,9 @@ export const getCommunityCircles = createServerFn({ method: "GET" }).handler(asy
     const groups = await db.communityGroup.findMany({
       orderBy: { created_at: "asc" },
       include: {
+        creator: {
+          select: { id: true, role: true },
+        },
         _count: {
           select: {
             members: true,
@@ -553,6 +558,12 @@ export const getCommunityCircles = createServerFn({ method: "GET" }).handler(asy
           where: { user_id: userId },
           select: { id: true, role: true },
         },
+        join_requests: {
+          where: { requester_id: userId },
+          orderBy: { created_at: "desc" },
+          take: 1,
+          select: { id: true, status: true },
+        },
         read_states: {
           where: { user_id: userId },
           select: { last_read_at: true },
@@ -560,10 +571,20 @@ export const getCommunityCircles = createServerFn({ method: "GET" }).handler(asy
       },
     });
 
-    // Calculate unread count per group for this user
+    const isPlatformOrCommunityAdmin = isAdminPortalRole(auth.user.role) || auth.isModerator;
+
+    // Calculate unread count & pending management counts per group
     const circlesWithUnread = await Promise.all(
       groups.map(async (g) => {
         const isMember = g.members.length > 0;
+        const memberRole = g.members[0]?.role;
+        const isCreator = g.created_by_id === userId;
+        const canManageRequests =
+          isCreator ||
+          memberRole === "ADMIN" ||
+          memberRole === "MODERATOR" ||
+          (isPlatformOrCommunityAdmin && isAdminPortalRole(g.creator?.role));
+
         let unreadCount = 0;
         if (isMember) {
           const lastRead = g.read_states[0]?.last_read_at || new Date(0);
@@ -577,14 +598,29 @@ export const getCommunityCircles = createServerFn({ method: "GET" }).handler(asy
           });
         }
 
+        const pendingRequestsCount = canManageRequests
+          ? await db.groupJoinRequest.count({
+              where: { group_id: g.id, status: "PENDING" },
+            })
+          : 0;
+
+        const latestReq = g.join_requests[0] || null;
+
         return {
           id: g.id,
           name: g.name,
           slug: g.slug,
           description: g.description,
           imageUrl: g.image_url,
+          isPrivate: g.is_private,
+          isDemoGroup: isDemoGroupRecord(g),
           memberCount: g._count.members,
           isMember,
+          isCreator,
+          canManageRequests,
+          joinRequestStatus: isMember ? null : latestReq?.status || null,
+          pendingRequestId: !isMember && latestReq?.status === "PENDING" ? latestReq.id : null,
+          pendingRequestsCount,
           unreadCount,
         };
       }),
@@ -679,14 +715,9 @@ export const toggleCircleMembership = createServerFn({ method: "POST" })
       });
       return { success: true, isMember: false };
     } else {
-      await db.communityGroupMember.create({
-        data: {
-          group_id: data.groupId,
-          user_id: userId,
-          role: "MEMBER",
-        },
-      });
-      return { success: true, isMember: true };
+      throw new Error(
+        "Direct joining is disabled. Please submit a join request for creator or administrator approval.",
+      );
     }
   });
 

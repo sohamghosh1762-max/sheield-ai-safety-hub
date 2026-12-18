@@ -369,6 +369,13 @@ export function mapFirebaseAuthError(error: any): string {
  * Request browser Notification permission and retrieve an FCM registration token.
  * Requires a valid VAPID public key (VITE_FIREBASE_VAPID_KEY) and Service Worker (/sw.js).
  */
+async function getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegistration> {
+  const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  if (reg.active) return reg;
+  await navigator.serviceWorker.ready;
+  return reg;
+}
+
 export async function requestFcmDeviceToken(): Promise<{
   token: string | null;
   error?: string;
@@ -409,7 +416,7 @@ export async function requestFcmDeviceToken(): Promise<{
       };
     }
 
-    const swReg = await navigator.serviceWorker.register("/sw.js");
+    const swReg = await getActiveServiceWorkerRegistration();
     const messaging = getMessaging(getFirebaseApp());
     const fcmToken = await getToken(messaging, {
       vapidKey,
@@ -430,5 +437,74 @@ export async function requestFcmDeviceToken(): Promise<{
       token: null,
       error: err?.message || "Failed to obtain FCM registration token.",
     };
+  }
+}
+
+/**
+ * Silently refreshes the FCM device token when notification permission is already granted.
+ * Does not prompt the user for permission.
+ */
+export async function refreshFcmTokenSilently(): Promise<string | null> {
+  if (typeof window === "undefined" || !("Notification" in window) || !("serviceWorker" in navigator)) {
+    return null;
+  }
+  if (Notification.permission !== "granted") {
+    return null;
+  }
+
+  const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
+  if (!vapidKey) {
+    return null;
+  }
+
+  try {
+    const { getMessaging, getToken, isSupported } = await import("firebase/messaging");
+    const supported = await isSupported();
+    if (!supported) return null;
+
+    const swReg = await getActiveServiceWorkerRegistration();
+    const messaging = getMessaging(getFirebaseApp());
+    const token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: swReg,
+    });
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Subscribes to foreground FCM push messages while the app tab is active.
+ * Returns an unsubscribe function.
+ */
+export async function subscribeForegroundFcmMessages(
+  onPayload: (payload: {
+    title?: string;
+    body?: string;
+    data?: Record<string, string>;
+  }) => void,
+): Promise<() => void> {
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+
+  try {
+    const { getMessaging, onMessage, isSupported } = await import("firebase/messaging");
+    const supported = await isSupported();
+    if (!supported) return () => {};
+
+    const messaging = getMessaging(getFirebaseApp());
+    const unsubscribe = onMessage(messaging, (payload) => {
+      const data = (payload.data || {}) as Record<string, string>;
+      onPayload({
+        title: payload.notification?.title || data.title,
+        body: payload.notification?.body || data.message || data.body,
+        data,
+      });
+    });
+    return unsubscribe;
+  } catch {
+    return () => {};
   }
 }

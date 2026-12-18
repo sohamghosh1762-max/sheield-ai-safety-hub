@@ -102,7 +102,7 @@ export const DEFAULT_SAFETY_FACTOR_WEIGHTS: SafetyFactorWeight[] = [
 // ---------------------------------------------------------------------------
 // 1. Server Function: Fetch Safety Intelligence Data
 // ---------------------------------------------------------------------------
-export const getSafetyIntelligenceData = createServerFn({ method: "GET" })
+export const getSafetyIntelligenceData = createServerFn({ method: "POST" })
   .validator((data: unknown) => {
     const payload =
       data && typeof data === "object" && "data" in data
@@ -115,6 +115,8 @@ export const getSafetyIntelligenceData = createServerFn({ method: "GET" })
     return parsed.data;
   })
   .handler(async ({ data }): Promise<SafetyIntelligencePayload> => {
+    const startedAt = Date.now();
+    const requestId = `si_${startedAt}_${Math.random().toString(36).slice(2, 8)}`;
     const { db } = await import("./db");
     const token = getCookie(COOKIE_NAME);
 
@@ -165,6 +167,8 @@ export const getSafetyIntelligenceData = createServerFn({ method: "GET" })
         lat,
         lng,
         radiusKm: data.radiusKm ?? 1,
+        routeGeometry: data.routeGeometry ?? null,
+        routeId: data.routeId ?? null,
       }),
       getLiveEnvironmentalConditions({
         lat,
@@ -277,11 +281,17 @@ export const getSafetyIntelligenceData = createServerFn({ method: "GET" })
       },
       radiusKm: data.radiusKm ?? 1,
       timeWindow: (data.timeFilter as TimeFilterOption) ?? "Current Location",
-      selectedRouteId: null,
-      selectedRouteGeometry: null,
+      selectedRouteId: data.routeId ?? null,
+      selectedRouteLabel: data.routeLabel ?? null,
+      selectedRouteGeometry: data.routeGeometry ?? null,
       requestVersion: Date.now(),
       assessedAt: new Date().toISOString(),
     };
+
+    const durationMs = Date.now() - startedAt;
+    console.info(
+      `[SafetyIntelligenceAPI] requestId=${requestId} endpoint=getSafetyIntelligenceData method=POST routeId=${data.routeId || "none"} radiusKm=${data.radiusKm ?? 1} insights=${communityContext.nearbyInsights.length} overpass=${communityContext.sourceHealth?.overpass || "n/a"} durationMs=${durationMs}`,
+    );
 
     return {
       areaAssessment: scoringResult.areaAssessment,

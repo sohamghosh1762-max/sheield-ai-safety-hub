@@ -21,6 +21,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as MobileRouteImport } from './routes/mobile'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as ProfileRouteImport } from './routes/profile'
+import { Route as SafetyCompanionRouteImport } from './routes/safety-companion'
 import { Route as SafetyIntelligenceRouteImport } from './routes/safety-intelligence'
 import { Route as SafetyNewsRouteImport } from './routes/safety-news'
 import { Route as SignupRouteImport } from './routes/signup'
@@ -89,6 +90,11 @@ const ProfileRoute = ProfileRouteImport.update({
   path: '/profile',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SafetyCompanionRoute = SafetyCompanionRouteImport.update({
+  id: '/safety-companion',
+  path: '/safety-companion',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SafetyIntelligenceRoute = SafetyIntelligenceRouteImport.update({
   id: '/safety-intelligence',
   path: '/safety-intelligence',
@@ -138,6 +144,7 @@ export interface FileRoutesByFullPath {
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
   '/profile': typeof ProfileRoute
+  '/safety-companion': typeof SafetyCompanionRoute
   '/safety-intelligence': typeof SafetyIntelligenceRoute
   '/safety-news': typeof SafetyNewsRoute
   '/signup': typeof SignupRoute
@@ -158,6 +165,7 @@ export interface FileRoutesByTo {
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
   '/profile': typeof ProfileRoute
+  '/safety-companion': typeof SafetyCompanionRoute
   '/safety-intelligence': typeof SafetyIntelligenceRoute
   '/safety-news': typeof SafetyNewsRoute
   '/signup': typeof SignupRoute
@@ -180,6 +188,7 @@ export interface FileRoutesById {
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
   '/profile': typeof ProfileRoute
+  '/safety-companion': typeof SafetyCompanionRoute
   '/safety-intelligence': typeof SafetyIntelligenceRoute
   '/safety-news': typeof SafetyNewsRoute
   '/signup': typeof SignupRoute
@@ -203,6 +212,7 @@ export interface FileRouteTypes {
     | '/mobile'
     | '/privacy'
     | '/profile'
+    | '/safety-companion'
     | '/safety-intelligence'
     | '/safety-news'
     | '/signup'
@@ -223,6 +233,7 @@ export interface FileRouteTypes {
     | '/mobile'
     | '/privacy'
     | '/profile'
+    | '/safety-companion'
     | '/safety-intelligence'
     | '/safety-news'
     | '/signup'
@@ -244,6 +255,7 @@ export interface FileRouteTypes {
     | '/mobile'
     | '/privacy'
     | '/profile'
+    | '/safety-companion'
     | '/safety-intelligence'
     | '/safety-news'
     | '/signup'
@@ -266,6 +278,7 @@ export interface RootRouteChildren {
   MobileRoute: typeof MobileRoute
   PrivacyRoute: typeof PrivacyRoute
   ProfileRoute: typeof ProfileRoute
+  SafetyCompanionRoute: typeof SafetyCompanionRoute
   SafetyIntelligenceRoute: typeof SafetyIntelligenceRoute
   SafetyNewsRoute: typeof SafetyNewsRoute
   SignupRoute: typeof SignupRoute
@@ -359,6 +372,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProfileRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/safety-companion': {
+      id: '/safety-companion'
+      path: '/safety-companion'
+      fullPath: '/safety-companion'
+      preLoaderRoute: typeof SafetyCompanionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/safety-intelligence': {
       id: '/safety-intelligence'
       path: '/safety-intelligence'
@@ -436,6 +456,7 @@ const rootRouteChildren: RootRouteChildren = {
   MobileRoute: MobileRoute,
   PrivacyRoute: PrivacyRoute,
   ProfileRoute: ProfileRoute,
+  SafetyCompanionRoute: SafetyCompanionRoute,
   SafetyIntelligenceRoute: SafetyIntelligenceRoute,
   SafetyNewsRoute: SafetyNewsRoute,
   SignupRoute: SignupRoute,

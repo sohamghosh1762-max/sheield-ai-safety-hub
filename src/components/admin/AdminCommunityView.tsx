@@ -18,6 +18,7 @@ import {
   moderateCommunityPost,
   resolveContentReport,
 } from "@/lib/admin-operations.server";
+import { listGroupJoinRequests, reviewGroupJoinRequest } from "@/lib/group-join-requests.server";
 import { hasAdminPermission } from "@/lib/admin-rbac";
 import type { AdminSessionUser } from "@/lib/admin-types";
 import {
@@ -36,10 +37,12 @@ export const AdminCommunityView: React.FC<AdminCommunityViewProps> = ({
   currentAdmin,
   globalSearch,
 }) => {
-  const [subTab, setSubTab] = useState<"members" | "posts" | "reports" | "groups" | "audits">(
-    "members",
-  );
+  const [subTab, setSubTab] = useState<
+    "members" | "join-requests" | "posts" | "reports" | "groups" | "audits"
+  >("members");
   const [data, setData] = useState<any>(null);
+  const [joinRequests, setJoinRequests] = useState<any[]>([]);
+  const [pendingJoinCount, setPendingJoinCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,8 +65,16 @@ export const AdminCommunityView: React.FC<AdminCommunityViewProps> = ({
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await getCommunityAdminData();
+      const [res, reqRes] = await Promise.all([
+        getCommunityAdminData(),
+        listGroupJoinRequests({ data: { status: "ALL" } }).catch(() => ({
+          requests: [],
+          pendingCount: 0,
+        })),
+      ]);
       setData(res);
+      setJoinRequests(reqRes.requests || []);
+      setPendingJoinCount(reqRes.pendingCount || 0);
     } catch (err: any) {
       const msg = err.message || "Failed to load community moderation data.";
       setLoadError(msg);
@@ -157,6 +168,11 @@ export const AdminCommunityView: React.FC<AdminCommunityViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {[
             { id: "members", label: `Members (${data?.members?.length || 0})`, icon: Users },
+            {
+              id: "join-requests",
+              label: `Join Requests (${pendingJoinCount})`,
+              icon: Shield,
+            },
             { id: "posts", label: `Posts (${data?.posts?.length || 0})`, icon: MessageSquare },
             {
               id: "reports",
@@ -285,6 +301,110 @@ export const AdminCommunityView: React.FC<AdminCommunityViewProps> = ({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* 1B. Group Join Requests */}
+      {subTab === "join-requests" && (
+        <div className="space-y-3">
+          {joinRequests.length === 0 ? (
+            <AdminEmptyState
+              title="No Group Join Requests"
+              description="No join requests have been submitted for administrator-managed groups."
+              icon={Shield}
+            />
+          ) : (
+            joinRequests.map((req) => (
+              <div
+                key={req.id}
+                className="bg-white rounded-2xl border border-[#6D2E5B]/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="flex items-start gap-3">
+                  {req.requesterAvatar ? (
+                    <img
+                      src={req.requesterAvatar}
+                      alt={req.requesterName}
+                      className="h-10 w-10 rounded-full object-cover border border-[#6D2E5B]/20 shrink-0"
+                    />
+                  ) : (
+                    <div className="h-10 w-10 rounded-full bg-[#FFF9F6] border border-[#6D2E5B]/20 text-[#6D2E5B] font-bold text-sm flex items-center justify-center shrink-0">
+                      {req.requesterName?.charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-sm text-[#302139]">{req.requesterName}</span>
+                      <StatusPill label={req.groupName} tone="plum" />
+                      <StatusPill
+                        label={req.status}
+                        tone={
+                          req.status === "PENDING"
+                            ? "warning"
+                            : req.status === "APPROVED"
+                              ? "success"
+                              : "neutral"
+                        }
+                      />
+                    </div>
+                    {req.message && (
+                      <p className="text-xs text-muted-foreground mt-1 italic">
+                        &ldquo;{req.message}&rdquo;
+                      </p>
+                    )}
+                    <div className="text-[11px] text-gray-500 mt-1">
+                      Submitted {new Date(req.createdAt).toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+                {canModerate && req.status === "PENDING" && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await reviewGroupJoinRequest({
+                            data: { requestId: req.id, decision: "REJECTED" },
+                          });
+                          toast.success("Join request rejected.");
+                          await loadData();
+                        } catch (err: any) {
+                          toast.error(err.message || "Failed to reject request.");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <XCircle className="h-3.5 w-3.5" /> Reject
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await reviewGroupJoinRequest({
+                            data: { requestId: req.id, decision: "APPROVED" },
+                          });
+                          toast.success("Join request approved.");
+                          await loadData();
+                        } catch (err: any) {
+                          toast.error(err.message || "Failed to approve request.");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-[#6D2E5B] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
         </div>
       )}
 

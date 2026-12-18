@@ -544,6 +544,79 @@ export async function getHistoricalCrimeContext(
     };
   }
 
+  // 5b. Prefer NCRB 2024 (West Bengal) from NcrbCrimeStatistic before falling back to 2022
+  try {
+    let ncrb2024Unit: string | null = null;
+    if (queryText.includes("kamarhati") || queryText.includes("belgharia") || queryText.includes("barrackpore")) {
+      ncrb2024Unit = "Barrackpore PC";
+    } else if (queryText.includes("salt lake") || queryText.includes("bidhannagar") || queryText.includes("new town")) {
+      ncrb2024Unit = "Bidhannagar PC";
+    } else if (queryText.includes("howrah")) {
+      ncrb2024Unit = "Howrah PC";
+    } else if (queryText.includes("siliguri")) {
+      ncrb2024Unit = "Siliguri PC";
+    } else if (queryText.includes("durgapur") || queryText.includes("asansol")) {
+      ncrb2024Unit = "Asansol-Durgapur PC";
+    } else if (queryText.includes("barasat")) {
+      ncrb2024Unit = "Barasat";
+    } else if (queryText === "kolkata" || queryText.startsWith("kolkata,") || queryText.includes("park street")) {
+      ncrb2024Unit = "Kolkata";
+    } else if (targetEntity && targetEntity !== "West Bengal") {
+      ncrb2024Unit = targetEntity;
+    }
+
+    if (ncrb2024Unit) {
+      const ncrbRows = await db.ncrbCrimeStatistic.findMany({
+        where: {
+          year: 2024,
+          district_name_normalized: { equals: ncrb2024Unit, mode: "insensitive" },
+          measurement_type: "CASES_REPORTED",
+        },
+        select: {
+          district_name_normalized: true,
+          reporting_unit: true,
+          unit_type: true,
+          district_lgd_code: true,
+          dataset_family: true,
+          count_value: true,
+        },
+      });
+
+      if (ncrbRows.length > 0) {
+        const sample = ncrbRows[0]!;
+        const womenCases = ncrbRows
+          .filter((r) => r.dataset_family === "District-wise Crime Against Women")
+          .reduce((acc, r) => acc + r.count_value, 0);
+        const ipcCases = ncrbRows
+          .filter((r) => r.dataset_family === "District-wise IPC Crimes")
+          .reduce((acc, r) => acc + r.count_value, 0);
+        // Conservative bounded index from 2024 IPC & Women cases (never uses 2011 pop for 2024 rate)
+        const computedBaseline = Math.max(45, Math.min(88, 82 - womenCases / 250 - ipcCases / 1500));
+
+        return {
+          availability: "available",
+          geographicLevel: sample.unit_type === "City" ? "METROPOLITAN" : "DISTRICT",
+          matchedEntity: `${sample.district_name_normalized} (${sample.unit_type})`,
+          stateUt: "West Bengal",
+          reportingYear: 2024,
+          baselineScore: Number(computedBaseline.toFixed(1)),
+          violentCrimeCount: ipcCases,
+          crimesAgainstWomenCount: womenCases,
+          ratePerLakh: null,
+          sourceAttribution: `NCRB 2024 (West Bengal) • ${sample.unit_type}: ${sample.reporting_unit}`,
+          explanation: `NCRB 2024 ${sample.unit_type} records for ${sample.reporting_unit} (${womenCases} crimes against women, ${ipcCases} IPC cases). Rate per lakh omitted because 2024 population denominator is unavailable.`,
+          limitations: [
+            `NCRB 2024 reporting unit: ${sample.reporting_unit} (${sample.unit_type}). Police jurisdictions are kept separate from civil districts.`,
+            "2024 population-normalized rate is withheld because only 2011 Census population is observed.",
+            "NCRB statistics reflect annual aggregate reporting, not real-time or street-level hazard.",
+          ],
+        };
+      }
+    }
+  } catch {
+    // Fallback to HistoricalCrimeRecord if NcrbCrimeStatistic query is unavailable
+  }
+
   // Fetch record from DB with in-memory benchmark fallback
   let matchedRecord: ValidatedHistoricalCrimeRecord | null = null;
   try {

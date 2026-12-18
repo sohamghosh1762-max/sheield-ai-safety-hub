@@ -168,18 +168,18 @@ const serverEnvSchema = z
             "JWT_SECRET must be at least 32 characters and not a placeholder value in non-test environments.",
         });
       }
-    }
-
-    if (
-      env.ENCRYPTION_SECRET &&
-      (env.ENCRYPTION_SECRET.length < 32 ||
-        env.ENCRYPTION_SECRET.includes("your_32_character_aes_gcm_encryption_key"))
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["ENCRYPTION_SECRET"],
-        message: "ENCRYPTION_SECRET must be at least 32 characters and not a placeholder.",
-      });
+      if (
+        !env.ENCRYPTION_SECRET ||
+        env.ENCRYPTION_SECRET.length < 32 ||
+        env.ENCRYPTION_SECRET.includes("your_32_character_aes_gcm_encryption_key")
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["ENCRYPTION_SECRET"],
+          message:
+            "ENCRYPTION_SECRET must be at least 32 characters and not a placeholder value in non-test environments.",
+        });
+      }
     }
 
     if (env.GEOCODING_PROVIDER === "locationiq" && !env.GEOCODING_API_KEY) {

@@ -118,7 +118,7 @@ This document catalogs every server function implemented in the **SHEield AI** c
 
 - **Method**: `POST`
 - **Auth Required**: Yes
-- **Input**: `{ emergency_contacts: Array<{ id, name, relationship, phone, avatar? }> }`
+- **Input**: `{ emergency_contacts: Array<{ id, name, relationship, phone, email?, avatar? }> }`
 - **Validation**: Requires 1 to 5 contacts.
 - **Database Effect**: Persists JSON array and syncs primary contact.
 
@@ -149,6 +149,31 @@ This document catalogs every server function implemented in the **SHEield AI** c
 - **Auth Required**: Yes
 - **Input**: None
 - **Database Effect**: Deletes user with cascade and clears session cookie.
+
+---
+
+## FCM Device Registration & SOS Diagnostics (`fcm-devices.server.ts`, `emergency-sos.server.ts`)
+
+- `registerFcmDevice`, `unregisterFcmDevice`, `listFcmDevices`: Manage authenticated user Web Push FCM device tokens (`token_masked` returned; raw tokens never exposed in list APIs).
+- `sendTestFcmNotification`: Dispatches a live FCM HTTP v1 test push to the user's registered device(s) and deactivates permanently invalid tokens.
+- `getEmergencyContactsPushStatus`: Resolves emergency contacts against registered SHEield AI accounts via decrypted phone or email and reports push readiness.
+- `getSosNotificationDiagnostics`: Returns contact account/device coverage, active/invalid token counts, and recent dispatch attempt statistics.
+
+---
+
+## SHEI – AI Safety Companion (`shei-companion.server.ts`)
+
+- `getSheiServiceStatus`, `listSheiConversations`, `getSheiConversation`, `deleteSheiConversation`, `sendSheiMessage`: Authenticated, ownership-scoped, rate-limited conversational safety assistant with AES-256-GCM encrypted message storage, multilingual emergency-intent detection, and optional `GEMINI_API_KEY` / `OPENAI_API_KEY` integration with Safety NLP fallback.
+
+---
+
+## XGBoost Route Safety & OpenRouter (`safety-intelligence-xgboost.server.ts`)
+
+- `getXgboostModelStatus`: Returns Python XGBoost model availability (`AWAITING_DATASET` until trained on a verified dataset).
+- `analyzeRouteSafetyWithXgboost`: Runs OSRM route planning, segment feature extraction, incident matching, and XGBoost inference when available.
+- `getEligibleSafetyIncidents`: Geographic and category-filtered verified incidents without PII.
+- `explainRouteAnalysis`: Optional OpenRouter route comparison explanation (`OPENROUTER_API_KEY`) with deterministic backend fallback.
+- `trainXgboostModelAdmin` & `previewAndImportSafetyDataset`: Admin-session-only (`verifyAdminJWT`) dataset preview/import and XGBoost training endpoints.
 
 ---
 

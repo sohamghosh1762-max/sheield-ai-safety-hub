@@ -76,7 +76,7 @@ export const AreaSafetyAssessmentCard: React.FC<AreaSafetyAssessmentCardProps> =
                       : "text-[#26B875]"
               }`}
             >
-              {data.status}
+              {isDataInsufficient ? "Insufficient Verified Evidence" : data.status}
             </span>
             <button
               onClick={onInfoClick}
@@ -95,8 +95,19 @@ export const AreaSafetyAssessmentCard: React.FC<AreaSafetyAssessmentCardProps> =
               </span>
             )}
             {typeof data.coveragePercentage === "number" && (
-              <span className="text-[9px] font-medium text-[#817180] bg-[#FAF5F2] px-1.5 py-0.5 rounded border border-[#F0E4E9]">
-                {data.coveragePercentage}% factor coverage
+              <span
+                className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border ${
+                  data.coveragePercentage < 50
+                    ? "text-[#92400E] bg-[#FEF7EA] border-[#FDE68A]"
+                    : "text-[#817180] bg-[#FAF5F2] border-[#F0E4E9]"
+                }`}
+              >
+                {data.coveragePercentage}% evidence coverage •{" "}
+                {data.coveragePercentage >= 75
+                  ? "High confidence"
+                  : data.coveragePercentage >= 50
+                    ? "Moderate confidence"
+                    : "Low confidence"}
               </span>
             )}
             {data.geographicLevel && (

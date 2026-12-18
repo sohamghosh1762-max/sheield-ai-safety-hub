@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 
 /**
  * Field-level encryption helper using AES-256-GCM.
@@ -9,7 +9,21 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12; // 96 bits for GCM
 const AUTH_TAG_LENGTH = 16;
 
-function getEncryptionKey(): Buffer {
+function getLegacyKey(raw: string): Buffer {
+  const key = Buffer.alloc(32);
+  Buffer.from(raw).copy(key);
+  return key;
+}
+
+function deriveKeyFromSecret(raw: string): Buffer {
+  // 64-char hex string represents full 256-bit (32-byte) key material
+  if (/^[0-9a-f]{64}$/i.test(raw)) {
+    return Buffer.from(raw, "hex");
+  }
+  return createHash("sha256").update(raw, "utf8").digest();
+}
+
+function getRawSecret(): { raw: string; isTestFallback: boolean } {
   const isTest =
     process.env.NODE_ENV === "test" ||
     process.env.TEST_MODE === "true" ||
@@ -18,18 +32,37 @@ function getEncryptionKey(): Buffer {
   const raw = process.env.ENCRYPTION_SECRET?.trim();
   if (!raw || raw.length < 32 || raw.includes("your_32_character_aes_gcm_encryption_key")) {
     if (isTest) {
-      const testKey = Buffer.alloc(32);
-      Buffer.from("sheield-test-isolated-encryption-key-32b").copy(testKey);
-      return testKey;
+      return { raw: "sheield-test-isolated-encryption-key-32b", isTestFallback: true };
     }
     throw new Error(
       "Security configuration error: ENCRYPTION_SECRET is missing, shorter than 32 characters, or set to a placeholder.",
     );
   }
+  return { raw, isTestFallback: false };
+}
 
-  const key = Buffer.alloc(32);
-  Buffer.from(raw).copy(key);
-  return key;
+function getEncryptionKey(): Buffer {
+  const { raw, isTestFallback } = getRawSecret();
+  if (isTestFallback) {
+    return getLegacyKey(raw);
+  }
+  return deriveKeyFromSecret(raw);
+}
+
+/**
+ * Validates ENCRYPTION_SECRET presence and strength without exposing the secret value.
+ */
+export function validateEncryptionConfig(): {
+  configured: boolean;
+  algorithm: string;
+  keyBits: number;
+} {
+  const key = getEncryptionKey();
+  return {
+    configured: key.length === 32,
+    algorithm: ALGORITHM,
+    keyBits: key.length * 8,
+  };
 }
 
 export function isEncryptedField(value: string | null | undefined): boolean {
@@ -55,24 +88,50 @@ export function encryptField(plainText: string | null | undefined): string | nul
   return `${iv.toString("hex")}:${tag}:${encrypted}`;
 }
 
+function decryptWithKey(ivHex: string, tagHex: string, encryptedHex: string, key: Buffer): string {
+  const iv = Buffer.from(ivHex, "hex");
+  const tag = Buffer.from(tagHex, "hex");
+  const decipher = createDecipheriv(ALGORITHM, key, iv, {
+    authTagLength: AUTH_TAG_LENGTH,
+  });
+  decipher.setAuthTag(tag);
+  let decrypted = decipher.update(encryptedHex, "hex", "utf8");
+  decrypted += decipher.final("utf8");
+  return decrypted;
+}
+
+/**
+ * Strictly decrypts an AES-256-GCM field and throws on tampered ciphertext or invalid auth tag.
+ */
+export function decryptFieldStrict(cipherText: string | null | undefined): string | null {
+  if (!cipherText) return null;
+  if (!isEncryptedField(cipherText)) return cipherText;
+
+  const [ivHex, tagHex, encryptedHex] = cipherText.split(":");
+  const primaryKey = getEncryptionKey();
+  try {
+    return decryptWithKey(ivHex, tagHex, encryptedHex, primaryKey);
+  } catch (primaryErr) {
+    // Support legacy records encrypted with truncated UTF-8 copy
+    const { raw, isTestFallback } = getRawSecret();
+    if (!isTestFallback) {
+      try {
+        return decryptWithKey(ivHex, tagHex, encryptedHex, getLegacyKey(raw));
+      } catch {
+        // Fall through and throw primary authentication failure
+      }
+    }
+    throw primaryErr;
+  }
+}
+
 export function decryptField(cipherText: string | null | undefined): string | null {
   if (!cipherText) return null;
   // If not in encrypted format (e.g. legacy plain text), return as is
   if (!isEncryptedField(cipherText)) return cipherText;
 
-  const [ivHex, tagHex, encryptedHex] = cipherText.split(":");
-
   try {
-    const key = getEncryptionKey();
-    const iv = Buffer.from(ivHex, "hex");
-    const tag = Buffer.from(tagHex, "hex");
-    const decipher = createDecipheriv(ALGORITHM, key, iv, {
-      authTagLength: AUTH_TAG_LENGTH,
-    });
-    decipher.setAuthTag(tag);
-    let decrypted = decipher.update(encryptedHex, "hex", "utf8");
-    decrypted += decipher.final("utf8");
-    return decrypted;
+    return decryptFieldStrict(cipherText);
   } catch {
     // Safe fallback if key rotated or ciphertext is unreadable; never expose raw ciphertext
     return null;
@@ -84,6 +143,7 @@ export interface EmergencyContactRecord {
   name: string;
   relationship: string;
   phone: string;
+  email?: string;
   avatar?: string;
 }
 
@@ -94,6 +154,7 @@ export function encryptEmergencyContacts(
     ...c,
     name: encryptField(c.name) || c.name,
     phone: encryptField(c.phone) || c.phone,
+    ...(c.email?.trim() ? { email: encryptField(c.email.trim()) || c.email.trim() } : {}),
   }));
 }
 
@@ -104,12 +165,15 @@ export function decryptEmergencyContacts(contacts: unknown): EmergencyContactRec
     if (!c || typeof c !== "object") continue;
     const decryptedName = typeof c.name === "string" ? decryptField(c.name) : null;
     const decryptedPhone = typeof c.phone === "string" ? decryptField(c.phone) : null;
+    const decryptedEmail =
+      typeof c.email === "string" && c.email.trim() ? decryptField(c.email) : null;
     if (decryptedName && decryptedPhone) {
       result.push({
         id: String(c.id || ""),
         name: decryptedName,
         relationship: String(c.relationship || "Emergency Contact"),
         phone: decryptedPhone,
+        ...(decryptedEmail ? { email: decryptedEmail } : {}),
         ...(c.avatar ? { avatar: String(c.avatar) } : {}),
       });
     }

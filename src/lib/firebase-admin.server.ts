@@ -5,8 +5,11 @@ let adminApp: any = null;
 let adminAuth: any = null;
 let adminMessaging: any = null;
 
-const PROJECT_ID =
-  process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "shield-ai-ddb05";
+const PROJECT_ID = (
+  process.env.FIREBASE_PROJECT_ID ||
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  "shield-ai-ddb05"
+).trim();
 
 export function getFirebaseMessagingStatus(): {
   configured: boolean;
@@ -69,6 +72,16 @@ export async function getFirebaseAdminAuth(): Promise<any> {
     const { getApps, initializeApp, cert } = await import("firebase-admin/app");
     const { getAuth } = await import("firebase-admin/auth");
 
+    if (
+      process.env.FIREBASE_AUTH_EMULATOR_HOST &&
+      process.env.NODE_ENV !== "test" &&
+      process.env.TEST_MODE !== "true"
+    ) {
+      console.warn(
+        `[Firebase Admin] FIREBASE_AUTH_EMULATOR_HOST is set (${process.env.FIREBASE_AUTH_EMULATOR_HOST}); production tokens will fail verification against the emulator.`,
+      );
+    }
+
     if (getApps().length > 0) {
       adminApp = getApps()[0]!;
       adminAuth = getAuth(adminApp);
@@ -98,11 +111,14 @@ export async function getFirebaseAdminAuth(): Promise<any> {
     }
 
     // 2. Check if individual service account environment variables are provided
-    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
+    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
     const privateKey = process.env.FIREBASE_PRIVATE_KEY;
     if (clientEmail && privateKey) {
       try {
-        const formattedKey = privateKey.replace(/\\n/g, "\n");
+        const formattedKey = privateKey
+          .trim()
+          .replace(/^["']|["']$/g, "")
+          .replace(/\\n/g, "\n");
         adminApp = initializeApp({
           credential: cert({
             projectId: PROJECT_ID,
@@ -153,33 +169,131 @@ export type VerifiedFirebaseUser = {
   decodedToken: DecodedIdToken;
 };
 
+export type FirebaseTokenErrorCode =
+  | "MISSING_TOKEN"
+  | "INVALID_TOKEN"
+  | "EXPIRED_TOKEN"
+  | "INVALID_CREDENTIALS"
+  | "PROJECT_MISMATCH"
+  | "USER_NOT_FOUND"
+  | "SERVICE_UNAVAILABLE"
+  | "VERIFICATION_FAILED";
+
+export type FirebaseTokenVerificationResult =
+  | { user: VerifiedFirebaseUser; errorCode?: never; errorMessage?: never }
+  | { user: null; errorCode: FirebaseTokenErrorCode; errorMessage: string };
+
+function mapFirebaseVerifyError(err: any): {
+  errorCode: FirebaseTokenErrorCode;
+  errorMessage: string;
+} {
+  const code = String(err?.code || "");
+  const message = String(err?.message || "");
+  const lower = `${code} ${message}`.toLowerCase();
+
+  if (code === "auth/id-token-expired" || lower.includes("expired")) {
+    return {
+      errorCode: "EXPIRED_TOKEN",
+      errorMessage: "Your Firebase authentication session has expired. Please sign in again.",
+    };
+  }
+  if (code === "auth/user-not-found") {
+    return {
+      errorCode: "USER_NOT_FOUND",
+      errorMessage: "Firebase user account not found. Please sign in again.",
+    };
+  }
+  if (
+    lower.includes("aud") ||
+    lower.includes("audience") ||
+    lower.includes("iss") ||
+    lower.includes("project id") ||
+    lower.includes("incorrect \"iss\"") ||
+    lower.includes("incorrect \"aud\"")
+  ) {
+    return {
+      errorCode: "PROJECT_MISMATCH",
+      errorMessage: `Firebase project mismatch (expected project ${PROJECT_ID}). Please verify Firebase configuration.`,
+    };
+  }
+  if (
+    code.startsWith("app/") ||
+    lower.includes("credential") ||
+    lower.includes("private_key") ||
+    lower.includes("pem")
+  ) {
+    return {
+      errorCode: "INVALID_CREDENTIALS",
+      errorMessage: "Server Firebase Admin credentials are invalid or not configured.",
+    };
+  }
+  if (
+    lower.includes("timeout") ||
+    lower.includes("econnrefused") ||
+    lower.includes("enotfound") ||
+    lower.includes("network")
+  ) {
+    return {
+      errorCode: "SERVICE_UNAVAILABLE",
+      errorMessage: "Firebase authentication verification service is temporarily unavailable.",
+    };
+  }
+  if (
+    code === "auth/argument-error" ||
+    code === "auth/invalid-id-token" ||
+    lower.includes("decoding firebase id token failed")
+  ) {
+    return {
+      errorCode: "INVALID_TOKEN",
+      errorMessage: "Invalid Firebase authentication token. Please try logging in again.",
+    };
+  }
+  return {
+    errorCode: "VERIFICATION_FAILED",
+    errorMessage: "Failed to verify Firebase authentication token. Please try logging in again.",
+  };
+}
+
 /**
- * Verifies a Firebase ID token generated from the client Web SDK.
- * In production with credentials, validates against Google's public keys via Firebase Admin SDK.
- * In environments without a full service account or when Google endpoints are unreachable,
- * safely verifies token structure, claims, audience, issuer, subject, and expiration with clock tolerance.
+ * Verifies a Firebase ID token and returns structured diagnostics on failure.
  */
-export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser | null> {
+export async function verifyFirebaseIdTokenDetailed(
+  idToken: string,
+): Promise<FirebaseTokenVerificationResult> {
   if (!idToken || typeof idToken !== "string") {
-    return null;
+    return {
+      user: null,
+      errorCode: "MISSING_TOKEN",
+      errorMessage: "Missing Firebase authentication token.",
+    };
   }
 
   const cleanedToken = idToken.trim().replace(/^["']|["']$/g, "");
   if (!cleanedToken) {
-    return null;
+    return {
+      user: null,
+      errorCode: "MISSING_TOKEN",
+      errorMessage: "Missing Firebase authentication token.",
+    };
   }
 
-  const hasServiceAccount = Boolean(
-    process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
-    (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY),
-  );
+  const tokenParts = cleanedToken.split(".");
+  if (tokenParts.length !== 3) {
+    return {
+      user: null,
+      errorCode: "INVALID_TOKEN",
+      errorMessage: "Malformed Firebase authentication token. Please try logging in again.",
+    };
+  }
+
+  let verifyFailure: { errorCode: FirebaseTokenErrorCode; errorMessage: string } | null = null;
 
   // 1. Attempt cryptographic verification via Firebase Admin SDK with a timeout
   try {
     const auth = await getFirebaseAdminAuth();
     if (auth && typeof auth.verifyIdToken === "function") {
-      const verifyTimeoutMs = hasServiceAccount ? 4000 : 3500;
-      const verifyPromise = auth.verifyIdToken(cleanedToken, hasServiceAccount);
+      const verifyTimeoutMs = 10000;
+      const verifyPromise = auth.verifyIdToken(cleanedToken, false);
       const timeoutPromise = new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error("Firebase ID token verification network timeout")),
@@ -194,22 +308,29 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
         (decodedToken.phone_number ? "phone" : decodedToken.email ? "google.com" : "firebase");
 
       return {
-        uid: String(decodedToken.uid || decodedToken.sub),
-        email: decodedToken.email ? String(decodedToken.email).toLowerCase().trim() : undefined,
-        emailVerified: Boolean(decodedToken.email_verified),
-        phoneNumber: decodedToken.phone_number || undefined,
-        name:
-          decodedToken.name ||
-          (decodedToken.email ? String(decodedToken.email).split("@")[0] : undefined),
-        picture: decodedToken.picture || undefined,
-        authProvider: firebaseSignInProvider,
-        decodedToken,
+        user: {
+          uid: String(decodedToken.uid || decodedToken.sub),
+          email: decodedToken.email ? String(decodedToken.email).toLowerCase().trim() : undefined,
+          emailVerified: Boolean(decodedToken.email_verified),
+          phoneNumber: decodedToken.phone_number || undefined,
+          name:
+            decodedToken.name ||
+            (decodedToken.email ? String(decodedToken.email).split("@")[0] : undefined),
+          picture: decodedToken.picture || undefined,
+          authProvider: firebaseSignInProvider,
+          decodedToken,
+        },
       };
     }
+    verifyFailure = {
+      errorCode: "SERVICE_UNAVAILABLE",
+      errorMessage: "Firebase Admin authentication service is unavailable.",
+    };
   } catch (err: any) {
+    verifyFailure = mapFirebaseVerifyError(err);
     console.warn(
-      "Firebase Admin SDK token verification unavailable or failed:",
-      err?.message || err,
+      `[Firebase Admin] Token verification failed (${verifyFailure.errorCode}):`,
+      err?.code || err?.message || "Unknown error",
     );
   }
 
@@ -220,7 +341,13 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
     Boolean(process.env.VITEST);
 
   if (!isTestMode) {
-    return null;
+    return {
+      user: null,
+      errorCode: verifyFailure?.errorCode || "VERIFICATION_FAILED",
+      errorMessage:
+        verifyFailure?.errorMessage ||
+        "Failed to verify Firebase authentication token. Please try logging in again.",
+    };
   }
 
   // Test-only unsigned token parser for offline unit tests (firebase-linking.test.ts)
@@ -239,7 +366,11 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
 
       const payload = decodePart(parts[1]);
       if (!payload || typeof payload !== "object") {
-        return null;
+        return {
+          user: null,
+          errorCode: "INVALID_TOKEN",
+          errorMessage: "Invalid Firebase authentication token. Please try logging in again.",
+        };
       }
 
       const expectedAud = PROJECT_ID;
@@ -249,7 +380,11 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
 
       const uid = payload.sub || payload.user_id || payload.uid;
       if (!uid || typeof uid !== "string") {
-        return null;
+        return {
+          user: null,
+          errorCode: "INVALID_TOKEN",
+          errorMessage: "Invalid Firebase authentication token. Please try logging in again.",
+        };
       }
 
       const hasHostClockDrift =
@@ -268,7 +403,11 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
           : true;
 
       if (!notExpired) {
-        return null;
+        return {
+          user: null,
+          errorCode: "EXPIRED_TOKEN",
+          errorMessage: "Your Firebase authentication session has expired. Please sign in again.",
+        };
       }
 
       const isFirebaseIss = Boolean(
@@ -303,20 +442,42 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
           payload.firebase?.sign_in_provider || (phoneNumber ? "phone" : "google.com");
 
         return {
-          uid: String(uid),
-          email,
-          emailVerified: isEmailVerified,
-          phoneNumber,
-          name,
-          picture,
-          authProvider,
-          decodedToken: payload as DecodedIdToken,
+          user: {
+            uid: String(uid),
+            email,
+            emailVerified: isEmailVerified,
+            phoneNumber,
+            name,
+            picture,
+            authProvider,
+            decodedToken: payload as DecodedIdToken,
+          },
         };
       }
     } catch {
-      return null;
+      return {
+        user: null,
+        errorCode: verifyFailure?.errorCode || "INVALID_TOKEN",
+        errorMessage:
+          verifyFailure?.errorMessage ||
+          "Invalid Firebase authentication token. Please try logging in again.",
+      };
     }
   }
 
-  return null;
+  return {
+    user: null,
+    errorCode: verifyFailure?.errorCode || "VERIFICATION_FAILED",
+    errorMessage:
+      verifyFailure?.errorMessage ||
+      "Failed to verify Firebase authentication token. Please try logging in again.",
+  };
+}
+
+/**
+ * Verifies a Firebase ID token generated from the client Web SDK.
+ */
+export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser | null> {
+  const result = await verifyFirebaseIdTokenDetailed(idToken);
+  return result.user;
 }

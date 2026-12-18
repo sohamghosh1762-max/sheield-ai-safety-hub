@@ -16,18 +16,30 @@ import {
 import { toast } from "sonner";
 import type { NearbyInsight } from "@/lib/safety-intelligence-types";
 
-export type InsightCategoryFilter = "all" | "incident" | "safe_zone" | "transport" | "lighting";
+export type InsightCategoryFilter =
+  | "all"
+  | "incident"
+  | "safe_zone"
+  | "transport"
+  | "police"
+  | "hospital"
+  | "emergency"
+  | "community"
+  | "lighting";
 
 export interface NearbySourceHealth {
   community: "available" | "unavailable" | "partial";
   news: "available" | "unavailable" | "partial";
   safeZones: "available" | "unavailable" | "partial";
   transit: "available" | "unavailable" | "partial";
+  overpass?: "available" | "unavailable" | "partial";
 }
 
 interface NearbyInsightsPanelProps {
   insights: NearbyInsight[];
   locationName?: string;
+  routeLabel?: string;
+  lastUpdatedAt?: number;
   hasLocation?: boolean;
   radiusKm?: 1 | 3 | 5;
   onRadiusChange?: (radius: 1 | 3 | 5) => void;
@@ -62,6 +74,8 @@ function formatTimeAgo(date: Date): string {
 export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
   insights,
   locationName = "Salt Lake, Sector V, Kolkata",
+  routeLabel,
+  lastUpdatedAt,
   hasLocation = true,
   radiusKm = 1,
   onRadiusChange,
@@ -84,7 +98,9 @@ export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
   const isIncidentsUnavailable =
     sourceHealth?.community === "unavailable" && sourceHealth?.news === "unavailable";
   const isSafeZonesUnavailable = sourceHealth?.safeZones === "unavailable";
-  const isTransportUnavailable = sourceHealth?.transit === "unavailable";
+  const isTransportUnavailable =
+    sourceHealth?.transit === "unavailable" && sourceHealth?.overpass === "unavailable";
+  const isOverpassUnavailable = sourceHealth?.overpass === "unavailable";
   const isLightingUnavailable = sourceHealth?.community === "unavailable";
 
   const counts = useMemo(() => {
@@ -99,6 +115,18 @@ export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
       transport: isTransportUnavailable
         ? "—"
         : insights.filter((i) => i.category === "transport").length,
+      police: isOverpassUnavailable
+        ? "—"
+        : insights.filter((i) => i.category === "police").length,
+      hospital: isOverpassUnavailable
+        ? "—"
+        : insights.filter((i) => i.category === "hospital").length,
+      emergency: isOverpassUnavailable
+        ? "—"
+        : insights.filter((i) => i.category === "emergency").length,
+      community: isLightingUnavailable
+        ? "—"
+        : insights.filter((i) => i.category === "community" || i.category === "lighting").length,
       lighting: isLightingUnavailable
         ? "—"
         : insights.filter((i) => i.category === "lighting").length,
@@ -108,6 +136,7 @@ export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
     isIncidentsUnavailable,
     isSafeZonesUnavailable,
     isTransportUnavailable,
+    isOverpassUnavailable,
     isLightingUnavailable,
     error,
   ]);
@@ -115,6 +144,9 @@ export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
   const filteredInsights = useMemo(() => {
     return insights.filter((item) => {
       if (selectedFilter === "all") return true;
+      if (selectedFilter === "community") {
+        return item.category === "community" || item.category === "lighting";
+      }
       return item.category === selectedFilter;
     });
   }, [insights, selectedFilter]);
@@ -140,6 +172,9 @@ export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
           </div>
         );
       case "safe_zone":
+      case "police":
+      case "hospital":
+      case "emergency":
         return (
           <div className="h-8 w-8 rounded-xl bg-[#E8F8F0] text-[#26B875] flex items-center justify-center shrink-0">
             <ShieldCheck className="h-4 w-4" strokeWidth={2.2} />
@@ -189,14 +224,32 @@ export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
     },
     {
       id: "transport",
-      label: "Transport",
+      label: "Transit",
       count: counts.transport,
       isUnavailable: isTransportUnavailable,
     },
     {
-      id: "lighting",
-      label: "Lighting",
-      count: counts.lighting,
+      id: "police",
+      label: "Police",
+      count: counts.police,
+      isUnavailable: isOverpassUnavailable,
+    },
+    {
+      id: "hospital",
+      label: "Hospitals",
+      count: counts.hospital,
+      isUnavailable: isOverpassUnavailable,
+    },
+    {
+      id: "emergency",
+      label: "Emergency",
+      count: counts.emergency,
+      isUnavailable: isOverpassUnavailable,
+    },
+    {
+      id: "community",
+      label: "Community",
+      count: counts.community,
       isUnavailable: isLightingUnavailable,
     },
   ];
@@ -208,13 +261,20 @@ export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
     }
     switch (selectedFilter) {
       case "incident":
-        return `No eligible reported incidents found within ${radiusKm} km.`;
+        return "No verified incident records are currently available along this route. Missing records do not confirm an area is risk-free.";
       case "safe_zone":
-        return `No listed safe-zone facilities found within ${radiusKm} km.`;
+        return `No verified 24/7 safe-zone facilities found within ${radiusKm} km.`;
       case "transport":
-        return `No transport locations found within ${radiusKm} km.`;
+        return `No public transport stations or stops found within ${radiusKm} km.`;
+      case "police":
+        return `No police stations found within ${radiusKm} km of this corridor.`;
+      case "hospital":
+        return `No hospitals or emergency clinics found within ${radiusKm} km of this corridor.`;
+      case "emergency":
+        return `No emergency services found within ${radiusKm} km of this corridor.`;
+      case "community":
       case "lighting":
-        return `No street lighting issues reported within ${radiusKm} km.`;
+        return `No verified community safety reports found within ${radiusKm} km.`;
       case "all":
       default:
         return `No nearby reports, facilities, or transit hubs found within ${radiusKm} km.`;
@@ -284,8 +344,21 @@ export const NearbyInsightsPanel: React.FC<NearbyInsightsPanelProps> = ({
               <span>Nearby Insights</span>
               <span className="text-[#8C4BB1] font-sans text-xs">({radiusKm} km)</span>
             </h3>
-            <p className="text-[11px] text-[#817180] truncate mt-0.5" title={locationName}>
-              Center: <span className="font-medium text-[#54204E]">{locationName}</span>
+            <p className="text-[11px] text-[#817180] truncate mt-0.5" title={routeLabel || locationName}>
+              {routeLabel ? (
+                <>
+                  Route: <span className="font-medium text-[#54204E]">{routeLabel}</span>
+                </>
+              ) : (
+                <>
+                  Center: <span className="font-medium text-[#54204E]">{locationName}</span>
+                </>
+              )}
+              {lastUpdatedAt ? (
+                <span className="ml-1.5 text-[#A69AA5]">
+                  • {formatTimeAgo(new Date(lastUpdatedAt))}
+                </span>
+              ) : null}
             </p>
           </div>
 

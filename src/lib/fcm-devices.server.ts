@@ -143,3 +143,84 @@ export const listFcmDevices = createServerFn({ method: "GET" }).handler(async ()
   if (!auth.user) throw new Error("Unauthorized");
   return executeListFcmDevices(auth.user.id);
 });
+
+const TEST_INVALID_TOKEN_CODES = new Set([
+  "messaging/registration-token-not-registered",
+  "messaging/invalid-registration-token",
+]);
+
+export async function executeSendTestFcmNotification(
+  userId: string,
+  options?: { messagingClient?: any },
+) {
+  const devices = await prisma.fcmDeviceRegistration.findMany({
+    where: { user_id: userId, is_active: true },
+    orderBy: { last_seen_at: "desc" },
+  });
+
+  if (devices.length === 0) {
+    return {
+      sentCount: 0,
+      failedCount: 0,
+      lastError: "No active push-enabled device registered for this account.",
+    };
+  }
+
+  let messaging = options?.messagingClient || null;
+  if (!messaging) {
+    const { getFirebaseAdminMessaging } = await import("./firebase-admin.server.ts");
+    messaging = await getFirebaseAdminMessaging();
+  }
+  if (!messaging) {
+    return {
+      sentCount: 0,
+      failedCount: devices.length,
+      lastError: "Firebase Admin SDK messaging credentials are not configured on the server.",
+    };
+  }
+
+  let sentCount = 0;
+  let failedCount = 0;
+  let lastError: string | null = null;
+
+  for (const dev of devices) {
+    try {
+      await messaging.send({
+        token: dev.fcm_token,
+        notification: {
+          title: "SHEield AI – Test Push Notification",
+          body: "Push notifications are active on this device for emergency SOS alerts.",
+        },
+        data: {
+          type: "TEST_NOTIFICATION",
+          timestamp: new Date().toISOString(),
+          alertUrl: "/dashboard?tab=SOS",
+        },
+        webpush: {
+          fcmOptions: {
+            link: "/dashboard?tab=SOS",
+          },
+        },
+      });
+      sentCount++;
+    } catch (err: any) {
+      failedCount++;
+      const code = err?.code || "";
+      lastError = err?.message || "Failed to dispatch test FCM notification.";
+      if (TEST_INVALID_TOKEN_CODES.has(code)) {
+        await prisma.fcmDeviceRegistration.update({
+          where: { id: dev.id },
+          data: { is_active: false },
+        });
+      }
+    }
+  }
+
+  return { sentCount, failedCount, lastError };
+}
+
+export const sendTestFcmNotification = createServerFn({ method: "POST" }).handler(async () => {
+  const auth = await getCurrentUser();
+  if (!auth.user) throw new Error("Unauthorized");
+  return executeSendTestFcmNotification(auth.user.id);
+});

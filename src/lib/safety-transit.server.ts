@@ -7,6 +7,7 @@
  */
 
 import { calculateHaversineDistance, formatDistance } from "./safety-community-context.ts";
+import { distanceToRouteCorridorMeters } from "./route-corridor-spatial.ts";
 import type { NearbyInsight, SafetyMapMarker } from "./safety-intelligence-types.ts";
 
 export interface TransitHubFacility {
@@ -214,12 +215,16 @@ export function getNearbyTransitHubs(
   centerLat: number,
   centerLng: number,
   radiusMeters: number,
+  routeGeometry?: Array<[number, number]> | null,
 ): { insights: NearbyInsight[]; markers: SafetyMapMarker[] } {
   const insights: NearbyInsight[] = [];
   const markers: SafetyMapMarker[] = [];
+  const hasRoute = Array.isArray(routeGeometry) && routeGeometry.length >= 2;
 
   for (const hub of VERIFIED_TRANSIT_HUBS) {
-    const d = calculateHaversineDistance(centerLat, centerLng, hub.latitude, hub.longitude);
+    const d = hasRoute
+      ? distanceToRouteCorridorMeters(hub.latitude, hub.longitude, routeGeometry!)
+      : calculateHaversineDistance(centerLat, centerLng, hub.latitude, hub.longitude);
     if (d <= radiusMeters) {
       insights.push({
         id: hub.id,

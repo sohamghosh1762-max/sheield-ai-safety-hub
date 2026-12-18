@@ -58,10 +58,21 @@ Notification Dispatch Worker (Dispatches emergency SMS & Webhooks)
 - Current approximate location.
 - Emergency contact numbers in `User.emergency_contacts`.
 
+## Firebase Cloud Messaging (FCM HTTP v1) Push Alerts
+
+SHEield AI dispatches real-time SOS push alerts to emergency contacts who have registered SHEield AI accounts and enabled Push Alerts on their devices:
+
+- **Contact Account Matching**: Resolves emergency contacts by decrypted phone number or email address (`getEmergencyContactsPushStatus`) and displays whether each contact has a SHEield AI account and push-enabled device(s).
+- **Emergency Notification Settings**: Users independently manage push permissions on their own browser/device (`Enable Push Alerts` toggle, browser permission & registration status, last registration timestamp, and `Test Notification` via `sendTestFcmNotification`).
+- **Service Worker & Foreground Handling**: `public/sw.js` awaits active registration (`navigator.serviceWorker.ready`) before generating a Web Push token with `VITE_FIREBASE_VAPID_KEY`. Foreground alerts appear across all dashboard tabs via `onMessage`, and background notification clicks deep-link to `/dashboard?tab=SOS`.
+- **Truthful Dispatch Statuses**: Reports `NOTIFICATION_ACCEPTED`, `PARTIALLY_ACCEPTED`, `NO_REGISTERED_RECIPIENT_DEVICES`, `NOTIFICATION_PENDING`, or `NOTIFICATION_FAILED`, automatically deactivating permanently invalid/unregistered tokens while preserving valid tokens during transient errors.
+- **Diagnostics**: `getSosNotificationDiagnostics` reports contact account/device coverage, active/invalid token counts, and recent dispatch attempt counts without exposing private keys or complete FCM tokens.
+
 ## Security Considerations
 
 - Prevent accidental trigger spam through a 3-second cancellation countdown window where appropriate.
 - Protect emergency dispatch logs from unauthorized tampering.
+- Never dispatch SOS notifications to the sender's own unbound device as a substitute for notifying emergency contacts.
 
 ## Limitations
 

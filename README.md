@@ -19,16 +19,17 @@ The table below outlines the implementation state of each system module based on
 | Module                        | Implemented Capability                                                                                                        | Current Limitation                                                                                                             |
 | :---------------------------- | :---------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
 | **Authentication & Sessions** | Email/password authentication, Firebase client integration, token verification, separate admin authentication, password reset | SMS OTP requires live Firebase phone provider configuration; demo admin ID is explicitly blocked from JWT creation             |
-| **Safety Intelligence Hub**   | Real-time multi-factor scoring (lighting, transit proximity, crowd density, weather), day/night temporal multipliers          | Relies on available external provider telemetry; missing feeds dynamically renormalize scoring weights                         |
-| **Safe Route Planning**       | Dynamic OSRM route geometry fetching, alternative route comparison, point-to-segment Haversine incident matching              | OSRM public demo server rate limits apply; absence of recorded incidents does not prove a route is safe                        |
+| **Safety Intelligence Hub**   | Real-time multi-factor scoring (lighting, transit proximity, crowd density, weather), XGBoost route-segment feature pipeline, OpenRouter AI explanations (with deterministic fallback) | XGBoost inference remains `AWAITING_DATASET` until a verified dataset is trained; missing weather/traffic feeds renormalize weights |
+| **Safe Route Planning**       | Dynamic OSRM route geometry fetching, alternative route comparison, polyline segmentation, point-to-segment Haversine incident matching, evidence-based safety notifications | OSRM public demo server rate limits apply; absence of recorded incidents does not prove a route is safe |
 | **Nearby Insights**           | Search radius slider (1 km to 10 km), localized incident aggregation, safety facility lookup                                  | Facilities and incidents reflect database records within the selected radius; empty results indicate no indexed records        |
 | **Journey Guardian**          | Scheduled check-in intervals, departure/destination monitoring, corridor deviation alerts, simulated battery tracking         | Operates within the browser session; does not run as a persistent native background daemon when the tab is closed              |
-| **Silent SOS**                | Immediate distress alert dispatch, AES-GCM encrypted incident audit trail, Firebase Cloud Messaging (FCM) push notifications     | FCM sends push notifications (not SMS) and requires registered contact devices plus Firebase Admin credentials                  |
+| **Silent SOS**                | Immediate distress alert dispatch, AES-256-GCM encrypted location/audit trail, Firebase Cloud Messaging (FCM HTTP v1) push notifications with contact email/phone matching | FCM sends push notifications (not SMS) and requires registered contact accounts with Push Alerts enabled on their devices |
+| **SHEI Safety Companion**     | Dedicated `/safety-companion` conversational safety assistant with multilingual distress detection, encrypted history, and user-authorized Silent SOS | Uses `GEMINI_API_KEY` / `OPENAI_API_KEY` when configured; otherwise runs deterministic SHEield Safety NLP |
 | **Ride Verification**         | Client-side OCR detection and Indian vehicle plate regex parsing (`DL01AB1234`), match comparison against booking records     | Optical recognition operates in-browser via Tesseract.js heuristics; performance depends on device camera clarity and lighting |
 | **Her Community**             | Women-only discussion feed, circles, direct messaging, read receipts, anonymous posting toggle, report flagging               | Photo uploads require cloud object storage credentials; private signed URLs are disabled when unconfigured                     |
 | **Safety News Portal**        | Ingestion from verified RSS/Atom feeds, contextual relevance filtering, entity extraction, moderator review panel             | External API providers (NewsAPI, GNews) require optional API keys; unconfigured keys fall back to RSS feeds                    |
 | **Newsletter Subscription**   | Double opt-in registration, 24-hour expiring confirmation tokens, secure one-click unsubscribe, resend rate limiting          | If no email provider (Resend/SendGrid) is configured, subscriptions record as pending without sending outbound messages        |
-| **Machine Learning**          | Random Forest / Gradient Boosting voting ensemble (`safety_risk_model.joblib`), Python subprocess inference bridge            | XGBoost regression pipeline is disabled for production inference due to limited empirical sample size ($N=5$)                  |
+| **Machine Learning**          | Modular `ml/safety_intelligence/` XGBoost package (`v1.0.0` 14-feature schema), dataset validation/import workflow, Random Forest / Gradient Boosting ensemble | XGBoost route-risk inference is disabled (`AWAITING_DATASET`) until sufficient verified, labelled data is supplied and validated |
 | **Mobile Simulator**          | Interactive in-browser responsive view (`/mobile`) with tab navigation and state persistence                                  | Operates as a web simulation; not an installed native binary                                                                   |
 
 ---
@@ -84,63 +85,72 @@ flowchart TD
     UI["React 19 SPA (TanStack Router & Query)"]
     LeafletMap["Interactive Leaflet Map (GIS Coordinates)"]
     ClientOCR["Client-Side OCR & RegEx (Vehicle Verification)"]
-    IntroController["Cinematic Intro & Storage State Machine"]
+    ServiceWorker["Service Worker (/sw.js) & Web Push"]
   end
 
-  subgraph Server["Server Tier (Nitro / Node.js Runtime)"]
+  subgraph Server["Application Tier (Nitro / Node.js Runtime)"]
     ServerFn["TanStack Start Server Functions"]
     AuthManager["Session & Role Guard (User & Admin JWT Separation)"]
-    ScoringEngine["Contextual Risk Engine (Deterministic Scoring)"]
-    IncidentMatcher["Route Incident Matcher (Haversine Corridor)"]
+    ScoringEngine["Safety Intelligence & Route Analysis Engine"]
+    IncidentMatcher["Route Segment & Incident Corridor Matcher"]
     NewsPipeline["Safety News Ingest & Extraction Pipeline"]
-    EmailService["Email Dispatch (Resend / SendGrid API)"]
+    OpenRouterLayer["Optional OpenRouter Explanation Layer (Fallback)"]
+    NotifyService["FCM HTTP v1 & Email Dispatch (Resend / SendGrid)"]
   end
 
-  subgraph Storage["Data & Object Tier"]
+  subgraph Data["Data Tier (Prisma ORM & Neon PostgreSQL)"]
     PrismaClient["Prisma ORM 6.19"]
-    PostgreSQL[("PostgreSQL Database")]
-    CloudStorage[("Cloud Object Storage (Firebase / GCS Signed URLs)")]
+    NeonPooled[("Neon PostgreSQL — Pooled Connection (DATABASE_URL)")]
+    NeonDirect[("Neon PostgreSQL — Direct Connection (DIRECT_URL)")]
+    CloudStorage[("Private Object Storage (Signed URLs)")]
   end
 
-  subgraph External["External Services & APIs"]
-    OSRM["OSRM Routing Engine (project-osrm.org)"]
-    Nominatim["OpenStreetMap Nominatim / Geocoding"]
-    WeatherAPI["Open-Meteo / Weather API"]
+  subgraph External["External Services"]
+    OSRM["OSRM Routing Engine"]
+    Nominatim["OpenStreetMap Nominatim Geocoding"]
+    WeatherAPI["Open-Meteo / OpenWeather APIs"]
+    Firebase["Firebase Auth & Cloud Messaging (HTTP v1)"]
+    OpenRouterAPI["OpenRouter API (openrouter.ai)"]
     NewsFeeds["Verified Publisher RSS / Atom Feeds"]
   end
 
-  subgraph ML["Machine Learning Subsystem"]
-    PythonRuntime["Python 3.11 Subprocess (predict.py)"]
-    EnsembleModel["RandomForest + GradientBoosting Model"]
-    XGBoostGovernance["XGBoost Pipeline (Model Inference Disabled)"]
+  subgraph ML["Machine Learning Tier (Python 3.11+)"]
+    PythonCLI["ml/scripts/predict_route.py & train_model.py"]
+    XGBoostEngine["XGBoost Route-Segment Risk Engine (v1.0.0 Schema)"]
+    SklearnModels["Scikit-Learn / Pandas / NumPy / Joblib"]
   end
 
   UI -->|HTTP / JSON RPC| ServerFn
   LeafletMap <--> UI
   ClientOCR <--> UI
-  IntroController <--> UI
+  ServiceWorker <--> UI
 
   ServerFn --> AuthManager
   ServerFn --> ScoringEngine
   ServerFn --> IncidentMatcher
   ServerFn --> NewsPipeline
-  ServerFn --> EmailService
+  ServerFn --> OpenRouterLayer
+  ServerFn --> NotifyService
 
   AuthManager --> PrismaClient
+  ScoringEngine --> PrismaClient
   IncidentMatcher --> PrismaClient
   NewsPipeline --> PrismaClient
-  PrismaClient --> PostgreSQL
+  PrismaClient -->|App Queries| NeonPooled
+  PrismaClient -.->|Prisma Migrations| NeonDirect
 
   ServerFn -->|Private Signed URLs| CloudStorage
-
   IncidentMatcher -->|Route Queries| OSRM
-  NewsPipeline -->|Geocoding| Nominatim
-  ScoringEngine -->|Live Weather| WeatherAPI
+  ScoringEngine -->|Geocoding| Nominatim
+  ScoringEngine -->|Weather| WeatherAPI
+  AuthManager -->|Verify ID Tokens| Firebase
+  NotifyService -->|Push Alerts| Firebase
+  OpenRouterLayer -.->|Optional AI Summary| OpenRouterAPI
   NewsPipeline -->|Ingest| NewsFeeds
 
-  ScoringEngine -.->|Optional Subprocess| PythonRuntime
-  PythonRuntime --> EnsembleModel
-  PythonRuntime -.->|Audited Fallback| XGBoostGovernance
+  ScoringEngine -->|Subprocess JSON| PythonCLI
+  PythonCLI --> XGBoostEngine
+  XGBoostEngine --> SklearnModels
 ```
 
 ---
@@ -151,24 +161,20 @@ This diagram illustrates how a user request progresses from endpoint selection t
 
 ```mermaid
 flowchart TD
-  Start["User Selects Departure & Destination"] --> ValidateInput{"Valid Coordinates / Known Locality?"}
-  ValidateInput -->|No| InvalidEndpoint["Return Validation Error"]
-  ValidateInput -->|Yes| RequestOSRM["Query OSRM Routing Engine (Full Geometry & Alternatives)"]
-
-  RequestOSRM --> OSRMResponse{"OSRM Route Returned?"}
-  OSRMResponse -->|Error / Timeout / NoRoute| UnavailableBranch["Return Status: Unavailable (No Fabricated Routes)"]
-
-  OSRMResponse -->|Success| ExtractGeometry["Extract Polyline Corridors & Waypoints"]
-  ExtractGeometry --> QueryIncidents["Query Database for Eligible Reviewed Incidents"]
-
-  QueryIncidents --> IncidentCorridorMatch["Point-to-Segment Haversine Matching (500m / 1000m Buffer)"]
-  IncidentCorridorMatch --> EvaluateFactors["Evaluate Environmental Factors (Lighting, Transit Hubs, Safe Havens)"]
-
-  EvaluateFactors --> CompareAlternatives["Compute Risk Weights & Comparative Scores"]
-  CompareAlternatives --> AssignBadges["Assign Categorical Badges (Safest, Well-Lit, High Caution)"]
-
-  AssignBadges --> RenderMap["Render Route Geometry & Comparative Cards on Leaflet Map"]
-  RenderMap --> CautionDisclaimer["Display Notice: Absence of Recorded Incidents Does Not Prove Safety"]
+  Start["User Input (Start Location & Destination)"] --> Geocode["Geocoding & Coordinate Validation (Nominatim)"]
+  Geocode --> RouteGen["Route Generation & Alternatives (OSRM)"]
+  RouteGen --> Segment["Divide Routes into Geographical Segments"]
+  Segment --> Retrieve["Incident Retrieval (Verified SafetyIncident & NewsIncident)"]
+  Retrieve --> Match["Geospatial Matching (Point-to-Segment Corridor)"]
+  Match --> Features["Feature Engineering (14 Leak-Free Segment Features)"]
+  Features --> ModelCheck{"XGBoost Model Validated?"}
+  ModelCheck -->|Yes| XGBInfer["Run XGBoost Route-Segment Inference"]
+  ModelCheck -->|No| Fallback["Fallback: Verified Incidents & Contextual Indicators"]
+  XGBInfer --> Compare["Compare Routes & Evaluate Trade-Offs"]
+  Fallback --> Compare
+  Compare --> Notify["Generate Evidence-Based Safety Notifications"]
+  Notify --> Explain["Optional OpenRouter Explanation (Deterministic Fallback)"]
+  Explain --> MapDisplay["Interactive Leaflet Map & Route Comparison Cards"]
 ```
 
 > **Safety Notice**: An absence of mapped incident records along a specific corridor indicates only that no matching incidents are present in the current database. It does not establish that the area is free from hazards.
@@ -191,17 +197,18 @@ flowchart TD
 ### Backend Runtime & Database
 
 - **Runtime Environment**: Nitro server runtime on Node.js 22+ (supported `>=22.12.0`)
-- **Database**: PostgreSQL
-- **ORM & Migrations**: Prisma ORM 6.19 (`@prisma/client`, `prisma`)
+- **Database**: Neon PostgreSQL (pooled `DATABASE_URL` for application queries + direct `DIRECT_URL` for Prisma migrations)
+- **ORM & Migrations**: Prisma ORM 6.19 (`@prisma/client`, `prisma`) with `directUrl = env("DIRECT_URL")`
 - **Validation**: Zod 3.24 (`zod`)
-- **Security & Cryptography**: Native Node.js `crypto` (AES-256-GCM, HMAC-SHA256), `jose` (JWT)
+- **Security & Cryptography**: Native Node.js `crypto` (AES-256-GCM via `ENCRYPTION_SECRET`, HMAC-SHA256), `jose` (JWT)
 
 ### Machine Learning & Analytics Subsystem
 
 - **Runtime**: Python 3.11+
-- **Libraries**: Scikit-Learn 1.6, Pandas 2.2, NumPy 2.2, Joblib 1.4
-- **Online Inference**: Node.js subprocess invocation (`predict.py`) with automatic fallback to deterministic rule index
-- **Model Storage**: Joblib serialization (`safety_risk_model.joblib`, `news_relevance_model.joblib`)
+- **Libraries**: XGBoost 2.1+, Scikit-Learn 1.6, Pandas 2.2, NumPy 2.2, Joblib 1.4
+- **Route Risk Package**: `ml/safety_intelligence/` (`v1.0.0` 14-feature schema, dataset validator, trainer, evaluator, predictor)
+- **Online Inference**: Node.js subprocess invocation (`ml/scripts/predict_route.py` / `backend/ml/predict.py`) with automatic deterministic fallback when untrained (`AWAITING_DATASET`)
+- **Optional AI Explanation**: OpenRouter (`https://openrouter.ai/api/v1/chat/completions`, configurable `OPENROUTER_MODEL`) with deterministic backend fallback
 
 ### External Service Providers
 
@@ -321,7 +328,8 @@ The following table lists all environment variables referenced across the codeba
 
 | Variable                            | Purpose                                                                           | Required / Optional | Scope           |
 | :---------------------------------- | :-------------------------------------------------------------------------------- | :------------------ | :-------------- |
-| `DATABASE_URL`                      | PostgreSQL connection string                                                      | Required            | Server          |
+| `DATABASE_URL`                      | Neon PostgreSQL pooled connection string (application queries)                    | Required            | Server          |
+| `DIRECT_URL`                        | Neon PostgreSQL direct connection string (Prisma migrations)                      | Required            | Server          |
 | `JWT_SECRET`                        | Secret key for signing and verifying user and admin session tokens (min 32 chars) | Required            | Server          |
 | `ENCRYPTION_SECRET`                 | 32-character AES-GCM encryption key for sensitive database columns                | Required            | Server          |
 | `PYTHON_BIN` / `PYTHON_PATH`        | Path to Python interpreter for subprocess inference                               | Optional            | Server          |
@@ -332,11 +340,16 @@ The following table lists all environment variables referenced across the codeba
 | `VITE_FIREBASE_MESSAGING_SENDER_ID` | Firebase cloud messaging sender identifier                                        | Optional            | Client (Public) |
 | `VITE_FIREBASE_APP_ID`              | Firebase web application identifier                                               | Optional            | Client (Public) |
 | `VITE_FIREBASE_MEASUREMENT_ID`      | Google Analytics measurement identifier                                           | Optional            | Client (Public) |
+| `VITE_FIREBASE_VAPID_KEY`           | Web Push VAPID public key for FCM device token registration                       | Optional            | Client (Public) |
 | `FIREBASE_PROJECT_ID`               | Server-side Firebase Admin project identifier                                     | Optional            | Server          |
 | `FIREBASE_CLIENT_EMAIL`             | Firebase service account client email                                             | Optional            | Server          |
 | `FIREBASE_PRIVATE_KEY`              | Firebase service account private key                                              | Optional            | Server          |
 | `FIREBASE_SERVICE_ACCOUNT_KEY`      | Raw JSON or Base64 string of service account key                                  | Optional            | Server          |
 | `OPENWEATHER_API_KEY`               | API key for live atmospheric observations                                         | Optional            | Server          |
+| `OPENROUTER_API_KEY`                | OpenRouter API key for optional natural-language route explanations               | Optional            | Server          |
+| `OPENROUTER_MODEL`                  | Configurable OpenRouter model (e.g. `openrouter/free`)                            | Optional            | Server          |
+| `OPENROUTER_SITE_URL`               | Site URL header sent to OpenRouter (`HTTP-Referer`)                               | Optional            | Server          |
+| `OPENROUTER_SITE_NAME`              | Site name header sent to OpenRouter (`X-Title`)                                   | Optional            | Server          |
 | `NEWS_API_KEY`                      | NewsAPI.org key for national safety bulletins                                     | Optional            | Server          |
 | `GNEWS_API_KEY`                     | GNews.io key for regional safety articles                                         | Optional            | Server          |
 | `VITE_CARTO_BASEMAP_API_KEY`        | CARTO basemap tile access key                                                     | Optional            | Client (Public) |
@@ -393,13 +406,63 @@ SHEield AI compiles into a full-stack Nitro Node.js server bundle located in `.o
 
 ---
 
+## NCRB 2024 Historical Crime Intelligence & ML Pipeline
+
+### Dataset Overview & Quality Governance
+
+- **Source**: National Crime Records Bureau (NCRB) Crime in India 2024 (`ncrb_2024.csv` — West Bengal, 25,623 records across 39 reporting units and 7 dataset families: Crime Against Women, Crime Against Children, IPC Crimes, Juvenile IPC Crimes, SLL Crimes, Juvenile SLL Crimes, and Missing Persons).
+- **Data Quality Classification**: `20,904` `VALIDATED` records and `4,719` `REQUIRES_REVIEW` records; `0` duplicate hashes, `0` invalid numerics, `19,599` zero-count rows preserved honestly as reported `0`, and `25,623` missing `district_lgd_code` values preserved as `null` (never fabricated).
+- **District-Level Integrity**: NCRB 2024 statistics are persisted in `NcrbCrimeStatistic` and `HistoricalCrimeRecord` strictly as district-level historical context—never converted into street-level incident pins or used alone as route-level supervised training labels.
+- **Import Commands**:
+  ```bash
+  .venv/bin/python ml/scripts/ingest_ncrb.py --csv ml/datasets/ncrb_2024.csv
+  node --env-file=.env scripts/ingest-ncrb-2024.mjs
+  ```
+
+### Diagram A — Data Ingestion Architecture
+
+```mermaid
+flowchart LR
+  CSV["NCRB CSV (ncrb_2024.csv)"] --> Val["Schema, Numeric & Duplicate Validation (ncrb_ingestion.py)"]
+  Val --> Norm["District & Category Normalization (Zero & Null Preservation)"]
+  Norm --> PG[("Neon PostgreSQL (NcrbCrimeStatistic & HistoricalCrimeRecord)")]
+  PG --> HCI["Historical Crime Intelligence Dashboard"]
+```
+
+### Diagram B — Multi-Layer Safety Intelligence Architecture
+
+```mermaid
+flowchart LR
+  NCRB["Layer A: NCRB District Historical Statistics"] --> Engine["Safety Intelligence Engine"]
+  Geo["Layer B: Verified Geolocated Incidents (SafetyIncident & NewsIncident)"] --> Engine
+  Env["Layer C: Environmental Context (Weather, Transit, Safe Havens)"] --> Engine
+  Engine --> Route["Route Analysis & Comparison (OSRM + Haversine)"]
+  Route --> Dash["Safety Intelligence Dashboard & Notifications"]
+```
+
+### Diagram C — ML Training, Leakage Prevention & Deployment Gate
+
+```mermaid
+flowchart TD
+  DS["Validated Labelled Route Dataset"] --> FE["Leak-Free Feature Engineering (v1.0.0)"]
+  FE --> Split["Chronological & Geographic Split + Leakage Checks"]
+  Split --> Train["4-Model Comparison (LogReg, RF, GradBoost, XGBoost)"]
+  Train --> Val["Validation & Hyperparameter Tuning (Train/Val Only)"]
+  Val --> Test["Independent Test Evaluation (F1, PR-AUC, Confusion Matrix, Brier)"]
+  Test --> Gate{"Production Gate Passed + Human Approval?"}
+  Gate -->|Yes| Prod["Approved Production XGBoost Inference"]
+  Gate -->|No / AWAITING_DATASET| Fallback["Deterministic Scoring & Verified Incident Fallback"]
+```
+
+---
+
 ## Known Limitations and Roadmap
 
 ### Current Limitations
 
 - **Vehicle License Plate Recognition**: Relies on client-side Tesseract.js optical recognition and regular expressions. Glare, extreme angles, or non-standard fonts can affect recognition accuracy.
 - **Emergency Notifications**: External SMS and phone dispatch require third-party gateway credentials; without an active provider, alerts are recorded to the database audit trail and displayed in-app.
-- **Machine Learning Scope**: The XGBoost regression model is held in an audited disabled state due to limited longitudinal ground-truth records ($N=5$). Risk scoring operates via verified deterministic weighting and the Random Forest baseline.
+- **Machine Learning Scope**: The modular XGBoost route-risk engine (`ml/safety_intelligence/`) is held in `AWAITING_DATASET` state until a verified, labelled safety dataset is imported and trained. Route analysis operates via verified incident matching and deterministic contextual scoring.
 - **Background Tracking**: The web application cannot maintain continuous location tracking when the browser tab is terminated or backgrounded by mobile OS power management.
 
 ### Roadmap

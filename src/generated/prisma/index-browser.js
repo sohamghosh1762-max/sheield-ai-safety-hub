@@ -304,6 +304,9 @@ exports.Prisma.NotificationScalarFieldEnum = {
   user_id: 'user_id',
   title: 'title',
   message: 'message',
+  action_label: 'action_label',
+  action_url: 'action_url',
+  metadata_json: 'metadata_json',
   read: 'read',
   created_at: 'created_at'
 };
@@ -386,6 +389,19 @@ exports.Prisma.CommunityGroupScalarFieldEnum = {
   image_url: 'image_url',
   is_private: 'is_private',
   created_by_id: 'created_by_id',
+  created_at: 'created_at',
+  updated_at: 'updated_at'
+};
+
+exports.Prisma.GroupJoinRequestScalarFieldEnum = {
+  id: 'id',
+  group_id: 'group_id',
+  requester_id: 'requester_id',
+  message: 'message',
+  status: 'status',
+  reviewed_by_id: 'reviewed_by_id',
+  reviewed_at: 'reviewed_at',
+  review_notes: 'review_notes',
   created_at: 'created_at',
   updated_at: 'updated_at'
 };
@@ -829,6 +845,203 @@ exports.Prisma.NewsletterRateLimitScalarFieldEnum = {
   expires_at: 'expires_at'
 };
 
+exports.Prisma.SheiConversationScalarFieldEnum = {
+  id: 'id',
+  user_id: 'user_id',
+  title: 'title',
+  risk_level: 'risk_level',
+  created_at: 'created_at',
+  updated_at: 'updated_at'
+};
+
+exports.Prisma.SheiMessageScalarFieldEnum = {
+  id: 'id',
+  conversation_id: 'conversation_id',
+  role: 'role',
+  content: 'content',
+  intent: 'intent',
+  risk_level: 'risk_level',
+  ai_provider: 'ai_provider',
+  suggested_actions: 'suggested_actions',
+  created_at: 'created_at'
+};
+
+exports.Prisma.DatasetImportScalarFieldEnum = {
+  id: 'id',
+  source_name: 'source_name',
+  file_format: 'file_format',
+  reporting_year: 'reporting_year',
+  state_name: 'state_name',
+  dataset_version: 'dataset_version',
+  total_rows: 'total_rows',
+  valid_rows: 'valid_rows',
+  duplicate_rows: 'duplicate_rows',
+  rejected_rows: 'rejected_rows',
+  missing_values: 'missing_values',
+  column_mapping: 'column_mapping',
+  status: 'status',
+  approved_by_id: 'approved_by_id',
+  approved_at: 'approved_at',
+  created_at: 'created_at'
+};
+
+exports.Prisma.SafetyIncidentScalarFieldEnum = {
+  id: 'id',
+  dataset_import_id: 'dataset_import_id',
+  source_name: 'source_name',
+  original_record_id: 'original_record_id',
+  crime_category: 'crime_category',
+  crime_subcategory: 'crime_subcategory',
+  severity: 'severity',
+  latitude: 'latitude',
+  longitude: 'longitude',
+  district: 'district',
+  city: 'city',
+  state: 'state',
+  locality: 'locality',
+  location_precision: 'location_precision',
+  verification_status: 'verification_status',
+  incident_date: 'incident_date',
+  reporting_date: 'reporting_date',
+  ingested_at: 'ingested_at'
+};
+
+exports.Prisma.RouteAnalysisScalarFieldEnum = {
+  id: 'id',
+  user_id: 'user_id',
+  origin_label: 'origin_label',
+  destination_label: 'destination_label',
+  route_count: 'route_count',
+  model_version: 'model_version',
+  data_coverage: 'data_coverage',
+  summary_json: 'summary_json',
+  created_at: 'created_at'
+};
+
+exports.Prisma.SafetyNotificationScalarFieldEnum = {
+  id: 'id',
+  user_id: 'user_id',
+  title: 'title',
+  message: 'message',
+  source_info: 'source_info',
+  incident_date: 'incident_date',
+  is_read: 'is_read',
+  created_at: 'created_at'
+};
+
+exports.Prisma.NcrbCrimeStatisticScalarFieldEnum = {
+  id: 'id',
+  dataset_import_id: 'dataset_import_id',
+  record_hash: 'record_hash',
+  year: 'year',
+  state_name: 'state_name',
+  district_name_source: 'district_name_source',
+  district_name_normalized: 'district_name_normalized',
+  district_lgd_code: 'district_lgd_code',
+  reporting_unit: 'reporting_unit',
+  unit_type: 'unit_type',
+  dataset_family: 'dataset_family',
+  priority_level: 'priority_level',
+  crime_category: 'crime_category',
+  crime_head_source: 'crime_head_source',
+  crime_head_normalized: 'crime_head_normalized',
+  legal_framework: 'legal_framework',
+  legal_act: 'legal_act',
+  legal_section: 'legal_section',
+  legal_mapping_status: 'legal_mapping_status',
+  measurement_type: 'measurement_type',
+  victim_gender: 'victim_gender',
+  victim_age_group: 'victim_age_group',
+  count_value: 'count_value',
+  count_unit: 'count_unit',
+  source_file: 'source_file',
+  source_sheet: 'source_sheet',
+  source_row: 'source_row',
+  data_status: 'data_status',
+  created_at: 'created_at'
+};
+
+exports.Prisma.AdministrativeUnitScalarFieldEnum = {
+  id: 'id',
+  lgd_code: 'lgd_code',
+  state_lgd_code: 'state_lgd_code',
+  state_name: 'state_name',
+  district_lgd_code: 'district_lgd_code',
+  district_name: 'district_name',
+  subdistrict_lgd_code: 'subdistrict_lgd_code',
+  subdistrict_name: 'subdistrict_name',
+  admin_unit_original_name: 'admin_unit_original_name',
+  admin_unit_normalized_name: 'admin_unit_normalized_name',
+  admin_level: 'admin_level',
+  admin_unit_type: 'admin_unit_type',
+  census_2001_code: 'census_2001_code',
+  census_2011_code: 'census_2011_code',
+  snapshot_date: 'snapshot_date',
+  verification_status: 'verification_status',
+  record_status: 'record_status',
+  effective_from: 'effective_from',
+  effective_to: 'effective_to',
+  source_filename: 'source_filename',
+  source_sheet: 'source_sheet',
+  source_row: 'source_row',
+  source_modified_date: 'source_modified_date',
+  hierarchy_valid: 'hierarchy_valid',
+  created_at: 'created_at',
+  updated_at: 'updated_at'
+};
+
+exports.Prisma.AdministrativeAliasScalarFieldEnum = {
+  id: 'id',
+  administrative_unit_id: 'administrative_unit_id',
+  alias_original: 'alias_original',
+  normalized_alias: 'normalized_alias',
+  source_system: 'source_system',
+  review_status: 'review_status',
+  evidence_source: 'evidence_source',
+  created_at: 'created_at'
+};
+
+exports.Prisma.AdministrativeMappingScalarFieldEnum = {
+  id: 'id',
+  source_system: 'source_system',
+  source_record_key: 'source_record_key',
+  source_name: 'source_name',
+  source_normalized_name: 'source_normalized_name',
+  source_unit_type: 'source_unit_type',
+  target_level: 'target_level',
+  administrative_unit_id: 'administrative_unit_id',
+  matched_lgd_code: 'matched_lgd_code',
+  matching_method: 'matching_method',
+  confidence_score: 'confidence_score',
+  mapping_status: 'mapping_status',
+  review_status: 'review_status',
+  evidence_source: 'evidence_source',
+  candidates_json: 'candidates_json',
+  created_at: 'created_at',
+  updated_at: 'updated_at'
+};
+
+exports.Prisma.AdministrativeMappingReviewScalarFieldEnum = {
+  id: 'id',
+  administrative_mapping_id: 'administrative_mapping_id',
+  reviewer_id: 'reviewer_id',
+  decision: 'decision',
+  notes: 'notes',
+  reviewed_at: 'reviewed_at'
+};
+
+exports.Prisma.AdministrativeBoundaryReferenceScalarFieldEnum = {
+  id: 'id',
+  administrative_unit_id: 'administrative_unit_id',
+  boundary_vintage: 'boundary_vintage',
+  geometry_source: 'geometry_source',
+  geometry_valid: 'geometry_valid',
+  feature_lgd_code: 'feature_lgd_code',
+  validation_status: 'validation_status',
+  validation_notes: 'validation_notes',
+  created_at: 'created_at'
+};
+
 exports.Prisma.SortOrder = {
   asc: 'asc',
   desc: 'desc'
@@ -892,6 +1105,13 @@ exports.CommunityMembershipStatus = exports.$Enums.CommunityMembershipStatus = {
   APPROVED: 'APPROVED',
   REJECTED: 'REJECTED',
   SUSPENDED: 'SUSPENDED'
+};
+
+exports.GroupJoinRequestStatus = exports.$Enums.GroupJoinRequestStatus = {
+  PENDING: 'PENDING',
+  APPROVED: 'APPROVED',
+  REJECTED: 'REJECTED',
+  CANCELLED: 'CANCELLED'
 };
 
 exports.CommunityPostType = exports.$Enums.CommunityPostType = {
@@ -1018,6 +1238,7 @@ exports.Prisma.ModelName = {
   SafetyAssessmentSnapshot: 'SafetyAssessmentSnapshot',
   CommunityMemberProfile: 'CommunityMemberProfile',
   CommunityGroup: 'CommunityGroup',
+  GroupJoinRequest: 'GroupJoinRequest',
   CommunityGroupMember: 'CommunityGroupMember',
   CommunityPost: 'CommunityPost',
   CommunityPostAttachment: 'CommunityPostAttachment',
@@ -1048,7 +1269,19 @@ exports.Prisma.ModelName = {
   SecurityEvent: 'SecurityEvent',
   SupportInquiry: 'SupportInquiry',
   NewsletterSubscriber: 'NewsletterSubscriber',
-  NewsletterRateLimit: 'NewsletterRateLimit'
+  NewsletterRateLimit: 'NewsletterRateLimit',
+  SheiConversation: 'SheiConversation',
+  SheiMessage: 'SheiMessage',
+  DatasetImport: 'DatasetImport',
+  SafetyIncident: 'SafetyIncident',
+  RouteAnalysis: 'RouteAnalysis',
+  SafetyNotification: 'SafetyNotification',
+  NcrbCrimeStatistic: 'NcrbCrimeStatistic',
+  AdministrativeUnit: 'AdministrativeUnit',
+  AdministrativeAlias: 'AdministrativeAlias',
+  AdministrativeMapping: 'AdministrativeMapping',
+  AdministrativeMappingReview: 'AdministrativeMappingReview',
+  AdministrativeBoundaryReference: 'AdministrativeBoundaryReference'
 };
 
 /**

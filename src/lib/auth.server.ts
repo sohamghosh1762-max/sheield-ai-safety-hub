@@ -1,8 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
-import { getCookie, setCookie } from "@tanstack/react-start/server";
+import { getCookie, getRequestHeader, setCookie } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { registerSchema, loginSchema } from "./auth-schemas.ts";
-import { verifyFirebaseIdToken } from "./firebase-admin.server.ts";
+import { verifyFirebaseIdTokenDetailed } from "./firebase-admin.server.ts";
 import { enforceSharedRateLimit } from "./rate-limit.server.ts";
 
 // JWT Config
@@ -336,7 +336,7 @@ export const firebaseAuthenticate = createServerFn({ method: "POST" })
   .validator((data: unknown) => {
     const payload = data && typeof data === "object" && "data" in data ? (data as any).data : data;
     const schema = z.object({
-      idToken: z.string().min(1, "Firebase ID token is required"),
+      idToken: z.string().optional(),
       provider: z.string().optional(),
       clientProfile: z
         .object({
@@ -355,15 +355,27 @@ export const firebaseAuthenticate = createServerFn({ method: "POST" })
     return parsed.data;
   })
   .handler(async ({ data }) => {
+    let resolvedIdToken = data.idToken?.trim() || "";
+    if (!resolvedIdToken) {
+      const authHeader = getRequestHeader("authorization") || "";
+      if (authHeader.toLowerCase().startsWith("bearer ")) {
+        resolvedIdToken = authHeader.slice(7).trim();
+      }
+    }
+
     // 1. Verify token with Firebase Admin
-    const verifiedUser = await verifyFirebaseIdToken(data.idToken);
+    const verification = await verifyFirebaseIdTokenDetailed(resolvedIdToken);
+    const verifiedUser = verification.user;
 
     if (!verifiedUser || !verifiedUser.uid) {
       console.warn(
-        "[Auth Server] Failed to verify Firebase ID token. Rejecting authentication request.",
+        `[Auth Server] Failed to verify Firebase ID token (${verification.errorCode || "VERIFICATION_FAILED"}). Rejecting authentication request.`,
       );
       return {
-        error: "Failed to verify Firebase authentication token. Please try logging in again.",
+        error:
+          verification.errorMessage ||
+          "Failed to verify Firebase authentication token. Please try logging in again.",
+        errorCode: verification.errorCode || "VERIFICATION_FAILED",
       };
     }
 

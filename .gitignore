@@ -172,5 +172,29 @@ data/plates/
 data/number_plates/
 backend/data/plates/
 backend/data/number_plates/
+# Datasets & Generated ML Artifacts (Release Security)
+!.env.sample
+.mypy_cache/
+.ruff_cache/
+data/
+ml/datasets/
+ml/models/*.joblib
+**/*.csv
+**/*.xls
+**/*.xlsx
+**/*.parquet
+**/*.nc
+**/*.hdf5
+**/*.shp
+**/*.shx
+**/*.dbf
+**/*.prj
+*.pickle
+*.keras
+checkpoints/
+model_artifacts/
+training_outputs/
+*service-account*.json
+*credentials*.json
 backend/ml/models/*plate*
 

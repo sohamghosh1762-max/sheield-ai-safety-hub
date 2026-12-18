@@ -187,7 +187,12 @@ function ProfilePage() {
         : [];
   const [contacts, setContacts] = useState<any[]>(defaultContacts);
   const [isAddingContact, setIsAddingContact] = useState(false);
-  const [newContact, setNewContact] = useState({ name: "", relationship: "Mother", phone: "" });
+  const [newContact, setNewContact] = useState({
+    name: "",
+    relationship: "Mother",
+    phone: "",
+    email: "",
+  });
   const [editingContactId, setEditingContactId] = useState<string | null>(null);
 
   // Medical state
@@ -412,11 +417,12 @@ function ProfilePage() {
         name: newContact.name,
         relationship: newContact.relationship,
         phone: newContact.phone,
+        ...(newContact.email.trim() ? { email: newContact.email.trim() } : {}),
         avatar: newContact.name.charAt(0).toUpperCase(),
       },
     ];
     handleSaveContacts(updated);
-    setNewContact({ name: "", relationship: "Mother", phone: "" });
+    setNewContact({ name: "", relationship: "Mother", phone: "", email: "" });
     setIsAddingContact(false);
   };
 
@@ -681,7 +687,7 @@ function ProfilePage() {
                 </div>
                 <p className="text-sm font-semibold leading-snug">Always here to keep you safe.</p>
                 <button
-                  onClick={() => toast.info("Voice assistant conversation activated.")}
+                  onClick={() => navigate({ to: "/safety-companion" })}
                   className="w-full bg-[#C97A72] hover:bg-[#B36860] text-white font-semibold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 hover:scale-[1.02] transition shadow-md cursor-pointer"
                 >
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
@@ -848,7 +854,7 @@ function ProfilePage() {
                   <button
                     onClick={() => {
                       setMobileMenuOpen(false);
-                      toast.info("Voice assistant activated.");
+                      navigate({ to: "/safety-companion" });
                     }}
                     className="w-full bg-[#C97A72] hover:bg-[#B36860] text-white font-semibold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 hover:scale-[1.02] transition shadow-md cursor-pointer"
                   >
@@ -1387,6 +1393,20 @@ function ProfilePage() {
                               setNewContact({ ...newContact, phone: e.target.value })
                             }
                             placeholder="e.g. +91 98300 12345"
+                            className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs outline-none focus:border-[#6D2E5B]/40"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-bold text-slate-500">
+                            Email Address (Optional, for account matching)
+                          </label>
+                          <input
+                            type="email"
+                            value={newContact.email}
+                            onChange={(e) =>
+                              setNewContact({ ...newContact, email: e.target.value })
+                            }
+                            placeholder="e.g. guardian@example.com"
                             className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs outline-none focus:border-[#6D2E5B]/40"
                           />
                         </div>

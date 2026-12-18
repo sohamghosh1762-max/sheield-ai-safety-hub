@@ -112,10 +112,24 @@ export interface NearbyInsight {
   location: string;
   distance: string;
   timeAgo: string;
-  category: "incident" | "lighting" | "transport" | "safe_zone";
+  category:
+    | "incident"
+    | "lighting"
+    | "transport"
+    | "safe_zone"
+    | "police"
+    | "hospital"
+    | "emergency"
+    | "community";
   severity: "High Risk" | "Moderate" | "Good Activity" | "Always Active" | "Safe";
   badgeVariant: "red" | "amber" | "purple" | "green";
-  verificationStatus: "VERIFIED" | "UNDER_REVIEW" | "PENDING" | "RESOLVED" | "DISPUTED";
+  verificationStatus:
+    | "VERIFIED"
+    | "UNDER_REVIEW"
+    | "PENDING"
+    | "RESOLVED"
+    | "DISPUTED"
+    | "EXTERNAL_UNVERIFIED";
   verificationCount: number;
   disputeCount: number;
   coordinates: { lat: number; lng: number } | null;
@@ -123,7 +137,7 @@ export interface NearbyInsight {
   isResolved: boolean;
 
   // Real metadata fields (Stage 2/3 Integration)
-  sourceType?: "NEWS" | "COMMUNITY" | "FACILITY" | "TRANSIT";
+  sourceType?: "NEWS" | "COMMUNITY" | "FACILITY" | "TRANSIT" | "OSM_OVERPASS";
   sourceName?: string;
   sourceUrl?: string | null;
   incidentDate?: string | null;
@@ -247,7 +261,15 @@ export interface DataQualitySummary {
 
 export interface SafetyMapMarker {
   id: string;
-  type: "incident" | "safe_zone" | "lighting" | "transport";
+  type:
+    | "incident"
+    | "safe_zone"
+    | "lighting"
+    | "transport"
+    | "police"
+    | "hospital"
+    | "emergency"
+    | "community";
   title: string;
   description: string;
   lat: number;
@@ -270,6 +292,7 @@ export interface AnalysisContext {
   radiusKm: number;
   timeWindow: TimeFilterOption;
   selectedRouteId?: string | null;
+  selectedRouteLabel?: string | null;
   selectedRouteGeometry?: [number, number][] | null;
   requestVersion: number;
   assessedAt: string;
@@ -301,6 +324,7 @@ export interface SafetyIntelligencePayload {
     news: "available" | "unavailable" | "partial";
     safeZones: "available" | "unavailable" | "partial";
     transit: "available" | "unavailable" | "partial";
+    overpass?: "available" | "unavailable" | "partial";
   };
   searchRadiusKm?: number;
   mlPrediction?: {
@@ -338,6 +362,9 @@ export const safetyQueryInputSchema = z.object({
   district: z.string().trim().optional(),
   city: z.string().trim().optional(),
   state: z.string().trim().optional(),
+  routeId: z.string().trim().max(120).optional(),
+  routeLabel: z.string().trim().max(240).optional(),
+  routeGeometry: z.array(z.tuple([z.number(), z.number()])).max(5000).optional(),
 });
 
 export type SafetyQueryInput = z.infer<typeof safetyQueryInputSchema>;

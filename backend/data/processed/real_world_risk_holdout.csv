@@ -1,4 +1,0 @@
-observation_id,group_id,hour,is_night,lighting_score,crowd_density,police_proximity_km,cctv_coverage,incident_count_30d,crime_rate_per_lakh,risk_level,evidence_source,review_status,reviewer_id
-73c171a4-6f2e-4906-b904-044131b64dee,grid_224e2f74033e,17,0,0.25,0.4,1.5,0.3,12,86.5,Moderate,CommunityReport:VERIFIED,COMMUNITY_VERIFIED_UNASSIGNED,community_quorum_12
-77d1fb21-08d5-4bba-81db-5e71fd55be46,grid_fee9b2e27549,17,0,0.75,0.4,1.5,0.3,15,86.5,Moderate,CommunityReport:VERIFIED,COMMUNITY_VERIFIED_UNASSIGNED,community_quorum_15
-b4b7dcbd-cb42-4fe4-8b6e-70e187c64310,grid_3e9c1bc9be0e,17,0,0.75,0.4,1.5,0.3,34,86.5,Low,CommunityReport:RESOLVED,COMMUNITY_VERIFIED_UNASSIGNED,community_quorum_34

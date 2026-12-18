@@ -14,6 +14,12 @@
 import type { NearbyInsight, SafetyMapMarker } from "./safety-intelligence-types.ts";
 import { getNearbyTransitHubs } from "./safety-transit.server.ts";
 import { isKnownSyntheticOrTestUrl } from "./evidence-validator.server.ts";
+import {
+  computeCorridorBoundingBox,
+  deduplicateNearbyInsights,
+  distanceToRouteCorridorMeters,
+} from "./route-corridor-spatial.ts";
+import { fetchOverpassCorridorInsights } from "./overpass-corridor.server.ts";
 
 export interface EvaluatedCommunityReport {
   id: string;
@@ -43,6 +49,22 @@ export interface NearbySourceHealth {
   news: "available" | "unavailable" | "partial";
   safeZones: "available" | "unavailable" | "partial";
   transit: "available" | "unavailable" | "partial";
+  overpass?: "available" | "unavailable" | "partial";
+}
+
+export interface CommunityContextDiagnostics {
+  centerLat: number;
+  centerLng: number;
+  radiusKm: number;
+  timeWindowHours: number;
+  communityTotalInDb: number;
+  communityExcludedTimeWindow: number;
+  communityExcludedMissingCoords: number;
+  communityExcludedOutsideRadius: number;
+  communityEligibleCount: number;
+  newsApprovedInDb: number;
+  safetyIncidentsVerifiedInDb: number;
+  safetyIncidentsEligibleCount: number;
 }
 
 export interface CommunitySafetyContextResult {
@@ -63,6 +85,7 @@ export interface CommunitySafetyContextResult {
   limitations: string[];
   sourceHealth?: NearbySourceHealth;
   searchRadiusMeters?: number;
+  diagnostics?: CommunityContextDiagnostics;
 }
 
 /**
@@ -161,6 +184,8 @@ export async function getCommunitySafetyContext(params: {
   lng?: number;
   radiusKm?: number;
   timeWindowHours?: number;
+  routeGeometry?: Array<[number, number]> | null;
+  routeId?: string | null;
 }): Promise<CommunitySafetyContextResult> {
   const { db } = await import("./db.ts");
 
@@ -168,7 +193,35 @@ export async function getCommunitySafetyContext(params: {
   const centerLng = params.lng ?? 88.4331;
   const radiusKm = params.radiusKm ?? 1;
   const radiusMeters = radiusKm * 1000;
-  const cutoffTime = new Date(Date.now() - (params.timeWindowHours ?? 168) * 60 * 60 * 1000); // 7 days default
+  const routeGeometry =
+    Array.isArray(params.routeGeometry) && params.routeGeometry.length >= 2
+      ? params.routeGeometry
+      : null;
+  const hasRoute = Boolean(routeGeometry);
+  const activeBbox = hasRoute
+    ? computeCorridorBoundingBox(routeGeometry!, radiusKm, 1.15)
+    : calculateBoundingBox(centerLat, centerLng, radiusKm, 1.15);
+  const measureDistance = (lat: number, lng: number): number =>
+    hasRoute
+      ? distanceToRouteCorridorMeters(lat, lng, routeGeometry!)
+      : calculateHaversineDistance(centerLat, centerLng, lat, lng);
+  const timeWindowHours = params.timeWindowHours ?? 90 * 24; // 90 days default for real community records
+  const cutoffTime = new Date(Date.now() - timeWindowHours * 60 * 60 * 1000);
+
+  const diagnostics: CommunityContextDiagnostics = {
+    centerLat,
+    centerLng,
+    radiusKm,
+    timeWindowHours,
+    communityTotalInDb: 0,
+    communityExcludedTimeWindow: 0,
+    communityExcludedMissingCoords: 0,
+    communityExcludedOutsideRadius: 0,
+    communityEligibleCount: 0,
+    newsApprovedInDb: 0,
+    safetyIncidentsVerifiedInDb: 0,
+    safetyIncidentsEligibleCount: 0,
+  };
 
   const sourceHealth: NearbySourceHealth = {
     community: "available",
@@ -194,22 +247,16 @@ export async function getCommunitySafetyContext(params: {
   let communityTransitIssuesCount = 0;
   let resolvedCount = 0;
 
-  const legacyDemoTitles = new Set([
-    "Street Lighting Outage",
-    "Suspicious Loitering Group",
-    "Pedestrian Sidewalk Blocked",
-    "Auto-Rickshaw Stand Disruption",
-    "24/7 Women Police Safety Booth",
-  ]);
-
   try {
-    const commBbox = calculateBoundingBox(centerLat, centerLng, radiusKm, 1.15);
+    diagnostics.communityTotalInDb = await db.communityReport.count({
+      where: { status: { not: "REJECTED" } },
+    });
     const rawReports = await db.communityReport.findMany({
       where: {
         status: { not: "REJECTED" },
         created_at: { gte: cutoffTime },
-        latitude: { not: null, gte: commBbox.minLat, lte: commBbox.maxLat },
-        longitude: { not: null, gte: commBbox.minLng, lte: commBbox.maxLng },
+        latitude: { not: null, gte: activeBbox.minLat, lte: activeBbox.maxLat },
+        longitude: { not: null, gte: activeBbox.minLng, lte: activeBbox.maxLng },
       },
       select: {
         id: true,
@@ -230,23 +277,18 @@ export async function getCommunitySafetyContext(params: {
     });
 
     for (const report of rawReports) {
-      if (legacyDemoTitles.has(report.title)) {
-        continue;
-      }
       if (report.latitude === null || report.longitude === null) {
+        diagnostics.communityExcludedMissingCoords++;
         continue;
       }
 
-      const distanceMeters = calculateHaversineDistance(
-        centerLat,
-        centerLng,
-        report.latitude,
-        report.longitude,
-      );
+      const distanceMeters = measureDistance(report.latitude, report.longitude);
 
       if (distanceMeters > radiusMeters) {
+        diagnostics.communityExcludedOutsideRadius++;
         continue;
       }
+      diagnostics.communityEligibleCount++;
 
       const ageHours = (Date.now() - report.created_at.getTime()) / (1000 * 60 * 60);
       const timeDecayWeight = ageHours < 6 ? 1.0 : ageHours < 24 ? 0.85 : ageHours < 72 ? 0.6 : 0.3;
@@ -424,7 +466,7 @@ export async function getCommunitySafetyContext(params: {
       // Exclude broad regional records (CITY, DISTRICT, STATE, UNKNOWN) from localized nearby count and pinpoint pins
       if (inc.location_precision !== "LOCALITY") continue;
 
-      const d = calculateHaversineDistance(centerLat, centerLng, inc.latitude, inc.longitude);
+      const d = measureDistance(inc.latitude, inc.longitude);
 
       let isInside = false;
       let isAreaOverlap = false;
@@ -537,12 +579,11 @@ export async function getCommunitySafetyContext(params: {
   let totalFacilitiesCount = 0;
   try {
     let facilities: any[] = [];
-    const facBbox = calculateBoundingBox(centerLat, centerLng, radiusKm, 1.15);
     try {
       facilities = await db.safetyFacility.findMany({
         where: {
-          latitude: { gte: facBbox.minLat, lte: facBbox.maxLat },
-          longitude: { gte: facBbox.minLng, lte: facBbox.maxLng },
+          latitude: { gte: activeBbox.minLat, lte: activeBbox.maxLat },
+          longitude: { gte: activeBbox.minLng, lte: activeBbox.maxLng },
         },
       });
     } catch {
@@ -566,7 +607,7 @@ export async function getCommunitySafetyContext(params: {
     }
 
     for (const fac of facilities) {
-      const d = calculateHaversineDistance(centerLat, centerLng, fac.latitude, fac.longitude);
+      const d = measureDistance(fac.latitude, fac.longitude);
       if (d <= radiusMeters) {
         totalFacilitiesCount++;
         const categoryLabel = formatFacilityCategory(fac.category);
@@ -621,7 +662,7 @@ export async function getCommunitySafetyContext(params: {
   // =========================================================================
   let totalTransitNodesCount = 0;
   try {
-    const transitData = getNearbyTransitHubs(centerLat, centerLng, radiusMeters);
+    const transitData = getNearbyTransitHubs(centerLat, centerLng, radiusMeters, routeGeometry);
     totalTransitNodesCount = transitData.insights.length;
     allNearbyInsights.push(...transitData.insights);
     allMapMarkers.push(...transitData.markers);
@@ -630,8 +671,122 @@ export async function getCommunitySafetyContext(params: {
     sourceHealth.transit = "unavailable";
   }
 
-  // Sort combined nearby insights by straight-line distance in metres ascending
-  allNearbyInsights.sort((a, b) => (a.distanceMeters ?? 999999) - (b.distanceMeters ?? 999999));
+  // =========================================================================
+  // 4b. Verified Geolocated SafetyIncident Records (Excluding District/State Aggregates)
+  // =========================================================================
+  try {
+    diagnostics.safetyIncidentsVerifiedInDb = await db.safetyIncident.count({
+      where: {
+        verification_status: "VERIFIED",
+        latitude: { not: null },
+        longitude: { not: null },
+      },
+    });
+    const verifiedSafetyIncidents = await db.safetyIncident.findMany({
+      where: {
+        verification_status: "VERIFIED",
+        location_precision: { in: ["LOCALITY", "CITY", "PRECISE"] },
+        latitude: { not: null, gte: activeBbox.minLat, lte: activeBbox.maxLat },
+        longitude: { not: null, gte: activeBbox.minLng, lte: activeBbox.maxLng },
+      },
+      orderBy: { incident_date: "desc" },
+      take: 100,
+    });
+
+    for (const si of verifiedSafetyIncidents) {
+      if (si.latitude === null || si.longitude === null) continue;
+      const distM = measureDistance(si.latitude, si.longitude);
+      if (distM > radiusMeters) continue;
+
+      diagnostics.safetyIncidentsEligibleCount++;
+      activeHazardsCount++;
+      verifiedHazardsCount++;
+
+      const sev =
+        si.severity === "CRITICAL" || si.severity === "HIGH"
+          ? ("High Risk" as const)
+          : ("Moderate" as const);
+      const badge = sev === "High Risk" ? ("red" as const) : ("amber" as const);
+
+      allNearbyInsights.push({
+        id: `si-${si.id}`,
+        title: `${si.crime_category.replace(/_/g, " ")}`,
+        location: si.locality || si.city || si.district || "Verified Area",
+        distance: formatDistance(distM),
+        distanceMeters: Math.round(distM),
+        timeAgo: formatTimeAgo(new Date(si.incident_date)),
+        category: "incident",
+        severity: sev,
+        badgeVariant: badge,
+        verificationStatus: "VERIFIED",
+        verificationCount: 1,
+        disputeCount: 0,
+        coordinates: { lat: si.latitude, lng: si.longitude },
+        createdAt: si.incident_date.toISOString(),
+        isResolved: false,
+        sourceType: "NEWS",
+        sourceName: si.source_name,
+        description: `${si.crime_subcategory || si.crime_category} • ${si.location_precision}`,
+        precision: si.location_precision === "PRECISE" ? "PRECISE" : "LOCALITY",
+        areaOverlap: false,
+        canRoute: false,
+      });
+
+      allMapMarkers.push({
+        id: `si-marker-${si.id}`,
+        type: "incident",
+        title: si.crime_category.replace(/_/g, " "),
+        description: `${si.locality || si.city || "Verified Area"} • ${si.source_name}`,
+        lat: si.latitude,
+        lng: si.longitude,
+        severity: si.severity === "CRITICAL" ? "CRITICAL" : si.severity === "HIGH" ? "HIGH" : "MODERATE",
+        verified: true,
+        timeAgo: formatTimeAgo(new Date(si.incident_date)),
+      });
+    }
+  } catch (siErr) {
+    console.warn("Notice: SafetyIncident query fallback:", siErr);
+  }
+
+  // =========================================================================
+  // 4c. Live OpenStreetMap Overpass Corridor POIs (Police, Hospitals, Emergency, Transit)
+  // =========================================================================
+  try {
+    const overpassData = await fetchOverpassCorridorInsights({
+      centerLat,
+      centerLng,
+      radiusKm,
+      routeGeometry,
+      routeId: params.routeId,
+    });
+    sourceHealth.overpass = overpassData.status;
+    if (overpassData.status === "available") {
+      allNearbyInsights.push(...overpassData.insights);
+      allMapMarkers.push(...overpassData.markers);
+    }
+  } catch (overpassErr) {
+    console.warn("Notice: Overpass corridor query fallback:", overpassErr);
+    sourceHealth.overpass = "unavailable";
+  }
+
+  // Deduplicate across DB, curated, and Overpass providers and sort by distance ascending
+  const dedupedInsights = deduplicateNearbyInsights(allNearbyInsights);
+  const keptIds = new Set(dedupedInsights.map((i) => i.id));
+  const removedIds = new Set(
+    allNearbyInsights.filter((i) => !keptIds.has(i.id)).map((i) => i.id),
+  );
+  if (removedIds.size > 0) {
+    const keptMarkers = allMapMarkers.filter((m) => {
+      if (removedIds.has(m.id)) return false;
+      if (removedIds.has(m.id.replace(/^marker-/, ""))) return false;
+      if (removedIds.has(m.id.replace(/^safe-marker-/, "facility-"))) return false;
+      return true;
+    });
+    allMapMarkers.length = 0;
+    allMapMarkers.push(...keptMarkers);
+  }
+  allNearbyInsights.length = 0;
+  allNearbyInsights.push(...dedupedInsights);
 
   // Calculate Community Safety Index (0-100)
   let calculatedIndex = 88 - totalHazardSum + totalResolvedBonus;
@@ -649,6 +804,10 @@ export async function getCommunitySafetyContext(params: {
   const totalSafeHavens = communitySafeHavensCount + totalFacilitiesCount;
   const totalTransit = communityTransitIssuesCount + totalTransitNodesCount;
 
+  console.info(
+    `[SafetyContext] center=(${centerLat.toFixed(4)},${centerLng.toFixed(4)}) radius=${radiusKm}km window=${timeWindowHours}h | commDB=${diagnostics.communityTotalInDb} commEligible=${diagnostics.communityEligibleCount} excludedRadius=${diagnostics.communityExcludedOutsideRadius} safetyIncEligible=${diagnostics.safetyIncidentsEligibleCount}`,
+  );
+
   return {
     availability: overallAvailability,
     totalReportsInArea: allNearbyInsights.length,
@@ -665,6 +824,7 @@ export async function getCommunitySafetyContext(params: {
     mapMarkers: allMapMarkers,
     sourceHealth,
     searchRadiusMeters: radiusMeters,
+    diagnostics,
     explanation:
       allNearbyInsights.length === 0
         ? `No eligible reports, safe zones, or transit points recorded within ${radiusKm} km of this location.`

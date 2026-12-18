@@ -1,6 +1,11 @@
 import { createFileRoute, Link, redirect, useNavigate, isRedirect } from "@tanstack/react-router";
 import { getCurrentUser, logoutUser } from "@/lib/auth.server";
-import { firebaseSignOutUser } from "@/lib/firebase";
+import {
+  firebaseSignOutUser,
+  refreshFcmTokenSilently,
+  subscribeForegroundFcmMessages,
+} from "@/lib/firebase";
+import { registerFcmDevice } from "@/lib/fcm-devices.server";
 import { getDashboardData, updateUserPreferences } from "@/lib/dashboard.server";
 import { triggerSosAlert } from "@/lib/emergency-sos.server";
 import { motion, AnimatePresence } from "motion/react";
@@ -46,6 +51,7 @@ import {
   LocateFixed,
   RefreshCw,
   Newspaper,
+  Sparkles,
 } from "lucide-react";
 import { useEffect, useState, useMemo } from "react";
 import { LocationWeatherProvider } from "@/components/dashboard/LocationWeatherContext";
@@ -375,7 +381,10 @@ function DashboardContent({
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get("tab");
-      if (tabParam) return tabParam;
+      if (tabParam) {
+        if (tabParam.toUpperCase() === "SOS") return "SOS Emergency";
+        return tabParam;
+      }
     }
     return "Home";
   });
@@ -409,6 +418,53 @@ function DashboardContent({
     }, 60000); // Check every 60 seconds
 
     return () => clearInterval(interval);
+  }, []);
+
+  // Keep FCM device token synchronized and handle foreground SOS alerts across all dashboard tabs
+  useEffect(() => {
+    let active = true;
+    let unsubscribeFcm: (() => void) | undefined;
+
+    refreshFcmTokenSilently().then(async (token) => {
+      if (!active || !token) return;
+      try {
+        await registerFcmDevice({
+          data: {
+            fcmToken: token,
+            platform: "web",
+            deviceLabel:
+              typeof navigator !== "undefined"
+                ? `${navigator.platform || "Web"} Browser`
+                : "Web Browser",
+          },
+        });
+      } catch {
+        // Silent sync should not interrupt dashboard usage
+      }
+    });
+
+    subscribeForegroundFcmMessages((payload) => {
+      if (!active) return;
+      const title = payload.title || "EMERGENCY SOS ALERT";
+      const body =
+        payload.body ||
+        "An emergency alert has been triggered by your registered contact. Open SHEield AI to view the incident.";
+      toast.error(`${title}: ${body}`, {
+        duration: 12000,
+        action: {
+          label: "Open SOS",
+          onClick: () => handleTabChange("SOS Emergency"),
+        },
+      });
+    }).then((unsub) => {
+      if (active) unsubscribeFcm = unsub;
+      else unsub();
+    });
+
+    return () => {
+      active = false;
+      unsubscribeFcm?.();
+    };
   }, []);
 
   // Dynamic state loaded from PostgreSQL
@@ -630,8 +686,32 @@ function DashboardContent({
           </nav>
         </div>
 
-        {/* Space at the bottom allowing the Kolkata illustration to shine through */}
-        <div className="relative z-10 pt-20" />
+        {/* AI Companion widget */}
+        <AnimatePresence>
+          {!isCompact && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 10 }}
+              transition={{ duration: 0.3, ease: "easeInOut" }}
+              className="relative z-10 mt-8 overflow-hidden rounded-[26px] bg-primary-deep/90 backdrop-blur-md text-white p-5 border border-white/10 shadow-lg"
+            >
+              <div className="space-y-4">
+                <div className="text-xs uppercase font-extrabold tracking-wider bg-white/20 inline-block px-2.5 py-0.5 rounded-full whitespace-nowrap">
+                  AI Safety Companion
+                </div>
+                <p className="text-sm font-semibold leading-snug">Always here to keep you safe.</p>
+                <button
+                  onClick={() => navigate({ to: "/safety-companion" })}
+                  className="w-full bg-[#C97A72] hover:bg-[#B36860] text-white font-semibold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 hover:scale-[1.02] transition shadow-md cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                  <span>Chat with SHEI</span>
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </motion.aside>
 
       {/* Mobile Drawer Navigation Sidebar */}
@@ -734,9 +814,9 @@ function DashboardContent({
                   <button
                     onClick={() => {
                       setMobileMenuOpen(false);
-                      toast.info("Voice assistant conversation activated.");
+                      navigate({ to: "/safety-companion" });
                     }}
-                    className="w-full bg-primary hover:bg-primary-hover text-white font-semibold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 hover:scale-[1.02] transition shadow-md"
+                    className="w-full bg-primary hover:bg-primary-hover text-white font-semibold py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 hover:scale-[1.02] transition shadow-md cursor-pointer"
                   >
                     <MessageCircle className="h-3.5 w-3.5" />
                     <span>Chat with SHEI</span>

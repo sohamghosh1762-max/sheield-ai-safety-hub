@@ -263,13 +263,14 @@ export function calculateContextualSafetyScore(inputs: ScoringEngineInputs): Sco
   }
 
   // Evidence sufficiency rule:
-  // Must have substantive primary safety data (historical crime or community reports with verified reports).
-  // Weather alone (10%) or absent evidence MUST NEVER produce a safety score.
+  // Must have substantive primary safety data AND >= 50% verified factor coverage.
+  // Historical district crime + weather alone (30% + 10% = 40%) is insufficient to
+  // justify a definitive local safety score without local community/infra evidence.
   const hasPrimarySafetyEvidence =
     historicalScore !== null ||
     (communityScore !== null && inputs.communityContext.totalReportsInArea > 0);
 
-  if (!hasPrimarySafetyEvidence || totalAvailableBaseWeight < 40) {
+  if (!hasPrimarySafetyEvidence || totalAvailableBaseWeight < 50) {
     // Generate all factors with honest unavailable representation
     const fallbackFactors: SafetyFactorWeight[] = Object.keys(factorMap).map((key) => {
       const f = factorMap[key];
@@ -297,15 +298,15 @@ export function calculateContextualSafetyScore(inputs: ScoringEngineInputs): Sco
         longitude: inputs.longitude,
         geographicLevel: inputs.historicalCrime.geographicLevel || null,
         supportingText:
-          "Insufficient verified data available to compute a reliable safety assessment for this area.",
-        updatedAgo: "Assessment unavailable",
+          `Insufficient verified data (${totalAvailableBaseWeight}% factor coverage) to compute a reliable safety assessment for this area.`,
+        updatedAgo: "Insufficient evidence",
         calculatedAt: new Date().toISOString(),
         methodologyVersion: METHODOLOGY_VERSION,
         isDemonstration: false,
         assessmentMethod: "UNAVAILABLE",
         coveragePercentage: totalAvailableBaseWeight,
         formulaDescription:
-          "Rule-based evidence index requires >= 40% verified factor coverage and primary crime/incident data.",
+          "Rule-based evidence index requires >= 50% verified factor coverage and primary crime/incident data.",
         limitations: ["Insufficient verified contextual indicators.", ...limitations],
       },
       factorWeights: fallbackFactors,
@@ -499,13 +500,17 @@ export function calculateContextualSafetyScore(inputs: ScoringEngineInputs): Sco
       dateRange: "Past 7 days",
       matchedCount: inputs.communityContext.activeHazardsCount,
     });
-  } else if (inputs.communityContext.availability === "available") {
+  } else if (
+    inputs.communityContext.availability === "available" &&
+    inputs.communityContext.sourceHealth?.news === "available" &&
+    inputs.communityContext.totalReportsInArea > 0
+  ) {
     rawInsights.push({
       id: "ki-community-clean",
       title: "Community Safety Network",
-      text: "Zero active hazards reported in 5km corridor (7d)",
+      text: "Zero active hazards reported in corridor",
       description:
-        "No active incidents, harassment alerts, or road hazards reported by commuters in this 5km radius over the past 7 days. Note: Absence of reports reflects commuter submissions, not verified ground safety.",
+        "No active hazards flagged among verified local records in this corridor. Note: Absence of hazard alerts reflects available submissions, not guaranteed ground safety.",
       type: "positive",
       iconType: "users",
       category: "community_hazard",
@@ -513,11 +518,34 @@ export function calculateContextualSafetyScore(inputs: ScoringEngineInputs): Sco
       source: "SHEield Community Safety Network",
       observedAt: new Date().toISOString(),
       confidence: "MODERATE",
-      supportingFactors: ["Monitored radius: 5.0 km", "Rolling window: 7 days"],
+      supportingFactors: [
+        `${inputs.communityContext.totalReportsInArea} verified nearby points evaluated`,
+      ],
       limitations: ["An absence of voluntary reports does not prove total safety."],
-      calculationMethod: "Spatial radius search over community incident submissions",
-      geographicCoverage: `5km radius around ${inputs.locationName}`,
-      dateRange: "Past 7 days",
+      calculationMethod: "Spatial corridor search over verified incident and community submissions",
+      geographicCoverage: inputs.locationName,
+      dateRange: "Current query window",
+      matchedCount: 0,
+    });
+  } else {
+    rawInsights.push({
+      id: "ki-community-unknown",
+      title: "Hazard Telemetry Status",
+      text: "No verified hazard records available. Hazard status is unknown.",
+      description:
+        "No verified local incident or hazard records were found in this search radius, or the hazard feed is partially unavailable. Missing records must not be interpreted as zero crime or guaranteed safety.",
+      type: "neutral",
+      iconType: "alert-triangle",
+      category: "community_hazard",
+      severity: "INFO",
+      source: "SHEield Community & Incident Registry",
+      observedAt: new Date().toISOString(),
+      confidence: "LOW",
+      supportingFactors: ["Zero verified local hazard records in search radius"],
+      limitations: ["Absence of verified hazard records does not prove the area is hazard-free."],
+      calculationMethod: "Spatial corridor check across community & incident feeds",
+      geographicCoverage: inputs.locationName,
+      dateRange: "Current query window",
       matchedCount: 0,
     });
   }

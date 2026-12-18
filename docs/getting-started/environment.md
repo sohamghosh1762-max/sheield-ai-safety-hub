@@ -38,7 +38,10 @@ The project relies on environment variables loaded at runtime. Never commit `.en
 - **Example**:
   ```env
   JWT_SECRET="your_high_entropy_jwt_secret_min_32_characters"
+  ENCRYPTION_SECRET="your_64_hex_char_or_32_plus_char_aes_gcm_key"
   ```
+
+- `ENCRYPTION_SECRET` is required in non-test environments for AES-256-GCM field encryption of emergency contacts, medical notes, SOS location addresses, and SHEI companion messages.
 
 ---
 
@@ -55,6 +58,7 @@ These variables configure client-side Firebase Authentication (Google Sign-In, P
 | `VITE_FIREBASE_MESSAGING_SENDER_ID` | Optional | Sender ID from Firebase project settings |
 | `VITE_FIREBASE_APP_ID`              | Optional | Web App ID from Firebase Console         |
 | `VITE_FIREBASE_MEASUREMENT_ID`      | Optional | Optional Google Analytics Measurement ID |
+| `VITE_FIREBASE_VAPID_KEY`           | Push/FCM | Web Push VAPID public key for FCM tokens |
 
 ---
 
@@ -102,6 +106,12 @@ FIREBASE_SERVICE_ACCOUNT_KEY=""
 
 # External Integrations (Optional)
 # OPENWEATHER_API_KEY="your_openweather_key"
+# OPENROUTER_API_KEY=""
+# OPENROUTER_MODEL="openrouter/free"
+# OPENROUTER_SITE_URL="http://localhost:8080"
+# OPENROUTER_SITE_NAME="SHEield AI"
+# GEMINI_API_KEY=""
+# OPENAI_API_KEY=""
 ```
 
 ---

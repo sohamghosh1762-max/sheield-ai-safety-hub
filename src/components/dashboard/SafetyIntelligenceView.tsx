@@ -11,12 +11,18 @@ import { NearbyInsightsModal } from "./safety-intelligence/NearbyInsightsModal";
 import { RoutePlanner, TravelMode } from "./safety-intelligence/RoutePlanner";
 import { RouteComparisonCards } from "./safety-intelligence/RouteComparisonCards";
 import { SafetyFactorsCard } from "./safety-intelligence/SafetyFactorsCard";
+import { NcrbHistoricalIntelligenceCard } from "./safety-intelligence/NcrbHistoricalIntelligenceCard";
 import {
   getSafetyIntelligenceData,
-  planSaferRoute,
   reverseGeocodePlace,
   DEFAULT_SAFETY_FACTOR_WEIGHTS,
 } from "@/lib/safety-intelligence.server";
+import {
+  analyzeRouteSafetyWithXgboost,
+  getXgboostModelStatus,
+  explainRouteAnalysis,
+  type XgboostModelStatus,
+} from "@/lib/safety-intelligence-xgboost.server";
 import { getReportedIncidentsForMap } from "@/lib/news-incident-admin.server";
 import type { ReportedIncidentMapItem } from "@/lib/incident-extraction-types";
 import {
@@ -60,6 +66,24 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
   const [isStale, setIsStale] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [showDataQualityModal, setShowDataQualityModal] = useState<boolean>(false);
+  const [xgbModelStatus, setXgbModelStatus] = useState<XgboostModelStatus | null>(null);
+  const [routeRecommendation, setRouteRecommendation] = useState<string | undefined>(undefined);
+  const [routeNotifications, setRouteNotifications] = useState<
+    Array<{ title: string; message: string; sourceInfo?: string; incidentDate?: string }>
+  >([]);
+  const [routeAlertsEnabled, setRouteAlertsEnabled] = useState<boolean>(true);
+  const [aiExplanation, setAiExplanation] = useState<{
+    explanation: string;
+    provider: string;
+    model?: string;
+  } | null>(null);
+  const [isExplainingRoute, setIsExplainingRoute] = useState<boolean>(false);
+
+  useEffect(() => {
+    getXgboostModelStatus()
+      .then((status) => setXgbModelStatus(status))
+      .catch(() => {});
+  }, []);
 
   const {
     location: sharedLocation,
@@ -223,6 +247,12 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
     },
   });
 
+  const activeRouteContextRef = useRef<{
+    routeId: string;
+    routeLabel: string;
+    routeGeometry: [number, number][];
+  } | null>(null);
+
   // Load live safety data from server function with authoritative location and concurrency guards
   const loadData = useCallback(
     async (
@@ -230,6 +260,11 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
       filter: TimeFilterOption = timeFilter,
       isBackgroundRefresh = false,
       radius: 1 | 3 | 5 = nearbyRadiusKmRef.current,
+      routeContext: {
+        routeId: string;
+        routeLabel: string;
+        routeGeometry: [number, number][];
+      } | null = activeRouteContextRef.current,
     ): Promise<boolean> => {
       // Abort any active in-flight request to prevent race conditions & stale overwrite
       if (activeAbortControllerRef.current) {
@@ -280,6 +315,17 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
       }
 
       try {
+        const rawGeom = routeContext?.routeGeometry;
+        const compactGeom =
+          rawGeom && rawGeom.length > 120
+            ? rawGeom.filter(
+                (_, idx) =>
+                  idx === 0 ||
+                  idx === rawGeom.length - 1 ||
+                  idx % Math.ceil(rawGeom.length / 120) === 0,
+              )
+            : rawGeom;
+
         const queryPayload = {
           timeFilter: filter,
           areaName: targetLocation.name,
@@ -289,6 +335,9 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
           district: targetLocation.district,
           city: targetLocation.city,
           state: targetLocation.state,
+          routeId: routeContext?.routeId,
+          routeLabel: routeContext?.routeLabel,
+          routeGeometry: compactGeom,
         };
 
         const res = await getSafetyIntelligenceData({ data: queryPayload });
@@ -298,15 +347,25 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
           return false;
         }
 
-        // Response validation: ensure returned data matches requested location
+        // Response validation: ensure returned data matches requested location & route
         if (
           Math.abs(res.userLocation.coordinates.lat - targetLocation.lat) > 0.005 ||
           Math.abs(res.userLocation.coordinates.lng - targetLocation.lng) > 0.005
         ) {
           return false;
         }
+        if (
+          routeContext?.routeId &&
+          res.analysisContext?.selectedRouteId &&
+          res.analysisContext.selectedRouteId !== routeContext.routeId
+        ) {
+          return false;
+        }
 
-        setData(res);
+        setData((prev) => ({
+          ...res,
+          routes: res.routes && res.routes.length > 0 ? res.routes : prev.routes,
+        }));
         setIsStale(false);
         setError(null);
         lastFetchedAtRef.current = Date.now();
@@ -333,15 +392,21 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
         }
         if (currentSeq !== assessmentRequestSeqRef.current) return false;
 
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn("Safety intelligence fetch notice:", msg);
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const isContentTypeInvariant =
+          rawMsg.toLowerCase().includes("content-type") ||
+          rawMsg.toLowerCase().includes("unexpected token");
+        const userMessage = isContentTypeInvariant
+          ? "Could not load nearby intelligence due to an invalid server response. Please try again."
+          : rawMsg || "Could not load nearby intelligence. Please try again.";
+        console.warn("Safety intelligence fetch notice:", rawMsg);
 
         if (isBackgroundRefresh) {
           // In background refresh, mark data as stale without disturbing the user with repetitive error toasts
           setIsStale(true);
         } else {
-          setError(msg || "Failed to retrieve safety intelligence data.");
-          toast.error("Could not fetch real-time intelligence data. Please retry.");
+          setError(userMessage);
+          toast.error("Could not load nearby intelligence. Please try again.");
         }
         return false;
       } finally {
@@ -564,13 +629,18 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
 
     setIsPlanningRoute(true);
     // Explicitly invalidate previous route while calculating new route
+    activeRouteContextRef.current = null;
     setActiveJourney(null);
-    setData((prev) => ({ ...prev, routes: [] }));
+    setData((prev) => ({ ...prev, routes: [], nearbyInsights: [] }));
 
     try {
-      const res = await planSaferRoute({
+      const res: any = await analyzeRouteSafetyWithXgboost({
         data: { from, to, travelMode: mode, fromCoords, toCoords },
       });
+      if (res?.modelStatus) setXgbModelStatus(res.modelStatus);
+      setRouteRecommendation(res?.recommendation);
+      setRouteNotifications(Array.isArray(res?.notifications) ? res.notifications : []);
+      setAiExplanation(null);
 
       // Stale / Concurrency check: verify sequence AND snapshot match
       if (
@@ -642,7 +712,19 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
         }));
         setActiveRouteId(preferredId);
 
-        // Update authoritative assessment location to origin
+        // Update authoritative assessment location to origin & active route corridor
+        const preferredRoute =
+          (res.routes as RouteOption[]).find((r) => r.id === preferredId) || res.routes[0];
+        const nextRouteContext =
+          preferredRoute?.geometry && preferredRoute.geometry.length >= 2
+            ? {
+                routeId: preferredId,
+                routeLabel: `${from} → ${to}`,
+                routeGeometry: preferredRoute.geometry,
+              }
+            : null;
+        activeRouteContextRef.current = nextRouteContext;
+
         const originLocation: AssessmentLocation = {
           name: authoritativeJourney.origin.displayName,
           lat: authoritativeJourney.origin.lat,
@@ -655,8 +737,14 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
           displayName: originLocation.name,
         });
 
-        // Trigger area evaluation and nearby insights for the origin locality
-        loadData(originLocation, timeFilter, false);
+        // Trigger area evaluation and nearby insights along the entire selected route corridor
+        loadData(
+          originLocation,
+          timeFilter,
+          false,
+          nearbyRadiusKmRef.current,
+          nextRouteContext,
+        );
 
         toast.success(
           `Found ${res.routes.length} real route alternative(s) for ${mode}. ${(res as any).tradeoffExplanation || ""}`,
@@ -902,6 +990,12 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
           <NearbyInsightsPanel
             insights={data.nearbyInsights}
             locationName={assessmentLocation.name}
+            routeLabel={
+              activeRouteContextRef.current?.routeLabel ||
+              data.analysisContext?.selectedRouteLabel ||
+              undefined
+            }
+            lastUpdatedAt={lastFetchedAtRef.current}
             radiusKm={nearbyRadiusKm}
             onRadiusChange={handleRadiusChange}
             onSelectInsight={handleSelectInsight}
@@ -1157,13 +1251,153 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
 
       {/* 5. Bottom Row: Route Comparison (Left ~68%) + Factors Affecting Safety Score (Right ~32%) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-8">
+        <div className="lg:col-span-8 space-y-4">
+          {/* XGBoost Model Status, Route Notifications & OpenRouter Explanation Bar */}
+          <div className="bg-white rounded-3xl p-5 border border-[#6D2E5B]/10 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-[#6D2E5B]" />
+                <span className="text-xs font-bold text-[#54204E]">
+                  XGBoost Route Risk Engine
+                </span>
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                    xgbModelStatus?.model_available
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-amber-50 text-amber-800 border border-amber-200"
+                  }`}
+                >
+                  {xgbModelStatus?.model_available
+                    ? `Model ${xgbModelStatus.model_version}`
+                    : "Awaiting Verified Dataset"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-[#6D2E5B] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={routeAlertsEnabled}
+                    onChange={(e) => setRouteAlertsEnabled(e.target.checked)}
+                    className="rounded border-[#6D2E5B]/30"
+                  />
+                  Safety Alerts
+                </label>
+                {(activeJourney?.routes || data.routes).length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isExplainingRoute}
+                    onClick={async () => {
+                      const currentRoutes = activeJourney?.routes || data.routes;
+                      setIsExplainingRoute(true);
+                      try {
+                        const explained = await explainRouteAnalysis({
+                          data: {
+                            origin: activeJourney?.origin?.name || assessmentLocation.name,
+                            destination: activeJourney?.destination?.name || "Destination",
+                            modelAvailable: Boolean(xgbModelStatus?.model_available),
+                            modelVersion: xgbModelStatus?.model_version || null,
+                            recommendation: routeRecommendation,
+                            routes: currentRoutes.map((r: any) => ({
+                              name: r.title || r.id,
+                              distanceKm: Number(r.distanceKm || 0),
+                              durationMinutes: Number(r.durationMin || r.durationMinutes || 0),
+                              matchedIncidentCount: Array.isArray(r.matchedIncidents)
+                                ? r.matchedIncidents.length
+                                : 0,
+                              riskStatus: r.badgeLabel || "Contextual",
+                              dataCoverage:
+                                xgbModelStatus?.model_available
+                                  ? "XGBoost + Verified Incidents"
+                                  : "Verified Incidents & Context",
+                            })),
+                          },
+                        });
+                        setAiExplanation(explained);
+                      } catch (err: any) {
+                        toast.error(err?.message || "Failed to generate route explanation.");
+                      } finally {
+                        setIsExplainingRoute(false);
+                      }
+                    }}
+                    className="px-3 py-1 rounded-xl text-[11px] font-bold bg-[#F7E6EC] text-[#54204E] hover:bg-[#efd4de] disabled:opacity-50 transition cursor-pointer"
+                  >
+                    {isExplainingRoute ? "Explaining..." : "Explain Routes (AI)"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <p className="text-xs text-[#6D2E5B]/80">
+              {xgbModelStatus?.message ||
+                "Machine-learning predictions are currently unavailable. Route information is based on available incident records and contextual indicators."}
+            </p>
+
+            {routeRecommendation && (
+              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900 font-medium">
+                {routeRecommendation}
+              </div>
+            )}
+
+            {routeAlertsEnabled && routeNotifications.length > 0 && (
+              <div className="space-y-2">
+                {routeNotifications.map((n, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950"
+                  >
+                    <div className="font-bold">{n.title}</div>
+                    <div>{n.message}</div>
+                    {(n.sourceInfo || n.incidentDate) && (
+                      <div className="text-[10px] text-amber-800 mt-1">
+                        Source: {n.sourceInfo || "Verified Record"}
+                        {n.incidentDate ? ` • Date: ${n.incidentDate}` : ""}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {aiExplanation && (
+              <div className="p-3.5 rounded-2xl bg-[#FFF9F6] border border-[#6D2E5B]/15 text-xs text-[#302139] space-y-1 whitespace-pre-wrap">
+                <div className="font-bold text-[#54204E] flex items-center justify-between">
+                  <span>Route Safety Explanation</span>
+                  <span className="text-[10px] text-[#817180] font-normal">
+                    {aiExplanation.provider === "openrouter"
+                      ? `OpenRouter (${aiExplanation.model || "openrouter/free"})`
+                      : "Deterministic Backend Summary"}
+                  </span>
+                </div>
+                <p>{aiExplanation.explanation}</p>
+              </div>
+            )}
+          </div>
+
           <RouteComparisonCards
             routes={activeJourney?.routes || data.routes}
             activeRouteId={activeRouteId}
             onSelectRoute={(id) => {
               setActiveRouteId(id);
               const selected = (activeJourney?.routes || data.routes).find((r) => r.id === id);
+              if (selected?.geometry && selected.geometry.length >= 2) {
+                const label =
+                  activeJourney?.origin && activeJourney?.destination
+                    ? `${activeJourney.origin.name} → ${activeJourney.destination.name}`
+                    : assessmentLocationRef.current.name;
+                const nextCtx = {
+                  routeId: id,
+                  routeLabel: label,
+                  routeGeometry: selected.geometry,
+                };
+                activeRouteContextRef.current = nextCtx;
+                void loadData(
+                  assessmentLocationRef.current,
+                  timeFilter,
+                  false,
+                  nearbyRadiusKmRef.current,
+                  nextCtx,
+                );
+              }
               toast.success(`Selected ${selected?.title || id}`);
             }}
             onSelectIncident={(id) => {
@@ -1304,6 +1538,9 @@ export const SafetyIntelligenceView: React.FC<SafetyIntelligenceViewProps> = () 
           </div>
         </div>
       )}
+
+      {/* 6. Historical Crime Intelligence — NCRB 2024 */}
+      <NcrbHistoricalIntelligenceCard selectedLocationName={assessmentLocation.name} />
 
       {/* 7. All Nearby Insights Modal */}
       <NearbyInsightsModal
