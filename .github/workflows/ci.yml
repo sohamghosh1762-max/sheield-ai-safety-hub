@@ -15,6 +15,7 @@ jobs:
       NODE_ENV: test
       TEST_MODE: "true"
       DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/sheield_test?schema=public"
+      DIRECT_URL: "postgresql://postgres:postgres@localhost:5432/sheield_test?schema=public"
       JWT_SECRET: "sheield-ci-isolated-jwt-secret-min-32-chars-key"
       ENCRYPTION_SECRET: "sheield-ci-isolated-encryption-secret-32-chars"
       VITE_CARTO_BASEMAP_API_KEY: ""
