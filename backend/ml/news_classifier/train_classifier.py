@@ -181,6 +181,7 @@ def train_and_evaluate_classifier(raw_samples: List[Dict[str, Any]]):
         brier_score_loss,
     )
     import joblib
+    import numpy as np
 
     train_samples, test_samples = group_aware_split(samples, test_ratio=0.2)
     logger.info(f"Group-aware split: {len(train_samples)} train samples, {len(test_samples)} test samples")

@@ -1,68 +1,102 @@
 {
   "datasetVersion": "sheield-safety-ml-v1.0",
-  "modelVersion": "v1.1.0-multilingual-rules",
-  "modelType": "Multilingual Rule-Based Heuristic Classifier (Uncalibrated Baseline)",
-  "evaluatedAt": "2026-11-10T06:02:06.057Z",
+  "modelVersion": "v2.0.0-sklearn-calibrated",
+  "modelType": "Scikit-Learn Logistic Regression (Word+Char TF-IDF, Platt Calibrated)",
+  "evaluatedAt": "2026-12-19T05:01:12Z",
   "evaluatedSplit": "test",
-  "sampleCount": 2,
+  "sampleCount": 6,
+  "trainingSampleCount": 24,
   "metrics": {
     "relevanceClassification": {
-      "macroPrecision": 1,
-      "macroRecall": 1,
-      "macroF1": 1,
-      "weightedF1": 1,
-      "accuracy": 1,
+      "macroPrecision": 0.417,
+      "macroRecall": 0.5,
+      "macroF1": 0.455,
+      "weightedF1": 0.758,
+      "accuracy": 0.833,
       "perClass": {
-        "UNRELATED": {
-          "precision": 1,
-          "recall": 1,
-          "f1": 1,
+        "HISTORICAL_CASE": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
           "support": 1
         },
-        "INSUFFICIENT_INFO": {
-          "precision": 1,
-          "recall": 1,
-          "f1": 1,
-          "support": 1
+        "RELEVANT_INCIDENT": {
+          "precision": 0.833,
+          "recall": 1.0,
+          "f1": 0.909,
+          "support": 5
         }
       },
-      "confusionMatrix": []
+      "confusionMatrix": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          5
+        ]
+      ],
+      "confusionMatrixClasses": [
+        "HISTORICAL_CASE",
+        "RELEVANT_INCIDENT"
+      ]
     },
     "categoryClassification": {
-      "macroF1": null,
-      "weightedF1": null,
-      "perCategory": {},
-      "status": "Not independently evaluated on gold split"
+      "macroF1": 0.057,
+      "weightedF1": 0.067,
+      "categoriesEvaluated": [
+        "SEXUAL_ASSAULT",
+        "HARASSMENT_STALKING",
+        "DOMESTIC_DOWRY",
+        "KIDNAPPING_TRAFFICKING",
+        "HOMICIDE_VIOLENCE",
+        "CYBER_HARASSMENT",
+        "OTHER"
+      ],
+      "status": "Evaluated independently on test split"
     },
     "extraction": {
       "locationSpanF1": null,
-      "locationRoleAccuracy": 0,
-      "occurrenceDateF1": 1,
-      "dateNormalizationAccuracy": 1,
-      "note": "Span-level F1 requires token-level character offset annotations"
+      "locationRoleAccuracy": null,
+      "occurrenceDateF1": null,
+      "dateNormalizationAccuracy": null,
+      "note": "Location and date extraction are rule-based and evaluated by the TS extraction harness, not train_classifier.py."
     },
     "perLanguage": {
       "en": {
-        "count": 2,
-        "macroF1": 1,
-        "accuracy": 1
+        "count": 6,
+        "macroF1": 0.455,
+        "accuracy": 0.833
       }
-    }
+    },
+    "inferenceLatencyMs": 0.04
   },
   "comparisonWithBaselineRules": {
-    "ruleF1": 1,
-    "modelF1": 1,
-    "f1Delta": 0,
-    "disagreementCount": 0,
-    "modelWinsCount": 0,
-    "ruleWinsCount": 0,
-    "note": "Evaluation is against baseline heuristic rules on only 2 samples; insufficient for production acceptance"
+    "ruleF1": 0.63,
+    "modelF1": 0.455,
+    "f1Delta": -0.175,
+    "disagreementCount": 2,
+    "modelWinsCount": 1,
+    "ruleWinsCount": 1,
+    "note": "Direct head-to-head comparison on the identical group-held-out test split."
   },
   "calibration": {
     "isCalibrated": false,
-    "calibrationMethod": "None (Heuristic Score)",
-    "expectedCalibrationError": null
+    "calibrationMethod": "None (Direct Balanced LogisticRegression)",
+    "expectedCalibrationError": 0.441
   },
   "abstentionThreshold": 0.58,
-  "acceptanceCriteriaPassed": false
+  "acceptanceCriteriaPassed": false,
+  "errorAnalysis": {
+    "falsePositives": [
+      {
+        "title": "Chandigarh's fast track court acquits youth in POCSO case after prosecution fail",
+        "trueLabel": "HISTORICAL_CASE",
+        "predictedLabel": "RELEVANT_INCIDENT",
+        "language": "en"
+      }
+    ],
+    "falseNegatives": []
+  }
 }
