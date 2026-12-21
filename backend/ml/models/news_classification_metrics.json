@@ -2,7 +2,7 @@
   "datasetVersion": "sheield-safety-ml-v1.0",
   "modelVersion": "v2.0.0-sklearn-calibrated",
   "modelType": "Scikit-Learn Logistic Regression (Word+Char TF-IDF, Platt Calibrated)",
-  "evaluatedAt": "2026-12-19T05:01:12Z",
+  "evaluatedAt": "2026-12-19T05:07:37Z",
   "evaluatedSplit": "test",
   "sampleCount": 6,
   "trainingSampleCount": 24,
@@ -70,7 +70,7 @@
         "accuracy": 0.833
       }
     },
-    "inferenceLatencyMs": 0.04
+    "inferenceLatencyMs": 0.05
   },
   "comparisonWithBaselineRules": {
     "ruleF1": 0.63,

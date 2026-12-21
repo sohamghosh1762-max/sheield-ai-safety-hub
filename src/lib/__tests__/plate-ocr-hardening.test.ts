@@ -15,7 +15,17 @@ function isValidIndianPlate(plate: string): boolean {
 
 test("Plate OCR Validation - Normalizes and validates Indian RTO and Bharat Series plates", () => {
   assert.equal(normalizeRegistrationNumber(" wb 06 ab 1234 "), "WB06AB1234");
+  assert.equal(normalizeRegistrationNumber("WB06AB1234IND"), "WB06AB1234");
+  assert.equal(normalizeRegistrationNumber("INDWB06AB1234"), "WB06AB1234");
+  assert.equal(normalizeRegistrationNumber("INDIA WB06AB1234"), "WB06AB1234");
+  assert.equal(normalizeRegistrationNumber("WB06AB1234 INDIA"), "WB06AB1234");
+  assert.equal(normalizeRegistrationNumber("wb-06.ab 1234 ind"), "WB06AB1234");
+  assert.equal(normalizeRegistrationNumber("22BH1234AAIND"), "22BH1234AA");
+  // Must not strip arbitrary trailing letters or middle IND series
+  assert.equal(normalizeRegistrationNumber("WB06AB1234XYZ"), "WB06AB1234XYZ");
+  assert.equal(normalizeRegistrationNumber("WB06IND1234"), "WB06IND1234");
   assert.equal(isValidIndianPlate("WB06AB1234"), true);
+  assert.equal(isValidIndianPlate("WB06AB1234IND"), true);
   assert.equal(isValidIndianPlate("DL01CAA1234"), true);
   assert.equal(isValidIndianPlate("22BH1234AA"), true);
 });
@@ -31,6 +41,16 @@ test("Plate Verification - Compares detected plate against booked registration a
   const matched = compareRegistrationWithBooking("WB06AB1234", "wb 06 ab 1234");
   assert.equal(matched.status, "MATCHED");
   assert.equal(matched.expected, "WB06AB1234");
+
+  const matchedSuffixInd = compareRegistrationWithBooking("WB06AB1234IND", "WB06AB1234");
+  assert.equal(matchedSuffixInd.status, "MATCHED");
+  assert.equal(matchedSuffixInd.detected, "WB06AB1234");
+  assert.equal(matchedSuffixInd.expected, "WB06AB1234");
+
+  const matchedBothCountry = compareRegistrationWithBooking("WB06AB1234 INDIA", "IND WB-06-AB-1234");
+  assert.equal(matchedBothCountry.status, "MATCHED");
+  assert.equal(matchedBothCountry.detected, "WB06AB1234");
+  assert.equal(matchedBothCountry.expected, "WB06AB1234");
 
   const mismatched = compareRegistrationWithBooking("MH12DE5678", "WB06AB1234");
   assert.equal(mismatched.status, "MISMATCHED");

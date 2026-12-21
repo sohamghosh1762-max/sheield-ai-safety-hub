@@ -14,28 +14,80 @@ const isTestEnvironment =
   Boolean(process.env.VITEST) ||
   (typeof process !== "undefined" &&
     (process.execArgv?.includes("--test") ||
-      process.argv?.some((a) => a.includes("test") || a.includes("__tests__"))));
+      process.argv?.some(
+        (a) => a.includes("test") || a.includes("__tests__"),
+      )));
 
 // Detect transient PostgreSQL / Neon serverless connection errors
 export function isTransientDbError(err: unknown): boolean {
   if (!err) return false;
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  const code = (err as any)?.code || "";
+  const code = String((err as any)?.code || "").toUpperCase();
+  const sqlState = String(
+    (err as any)?.meta?.code || (err as any)?.sqlState || "",
+  ).toUpperCase();
+
+  const transientCodes = new Set([
+    "57P01", // PostgreSQL admin_shutdown (Neon idle suspend / compute restart)
+    "E57P01", // SQLSTATE E57P01 surfaced by driver/wrapper
+    "57P02", // PostgreSQL crash_shutdown
+    "57P03", // PostgreSQL cannot_connect_now (Neon compute waking up)
+    "08001", // sqlclient_unable_to_establish_sqlconnection
+    "08006", // connection_failure
+    "P1001", // Prisma: Can't reach database server
+    "P1002", // Prisma: Database server timed out
+    "P1008", // Prisma: Operations timed out
+    "P1017", // Prisma: Server has closed the connection
+    "P2024", // Prisma: Timed out fetching a new connection from the connection pool
+    "ECONNRESET",
+    "EPIPE",
+    "ETIMEDOUT",
+    "ECONNREFUSED",
+  ]);
+
+  if (transientCodes.has(code) || transientCodes.has(sqlState)) {
+    return true;
+  }
 
   return (
-    code === "57P01" || // Administrator shutdown (Neon idle suspend / socket close)
-    code === "P1001" || // Can't reach database server (Neon wake-up delay)
-    code === "P2024" || // Connection pool timeout
-    code === "ECONNRESET" ||
-    code === "EPIPE" ||
     msg.includes("57p01") ||
+    msg.includes("e57p01") ||
     msg.includes("terminating connection due to administrator command") ||
+    msg.includes("server has closed the connection") ||
     msg.includes("can't reach database server") ||
     msg.includes("connection pool timeout") ||
     msg.includes("connection terminated unexpectedly") ||
     msg.includes("closed connection") ||
     msg.includes("socket closed")
   );
+}
+
+function extractSafeDbErrorCode(err: unknown): string {
+  if (!err) return "UNKNOWN";
+  const code = (err as any)?.code || (err as any)?.meta?.code;
+  if (typeof code === "string" && code.length > 0) return code;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes("57P01") || msg.includes("E57P01")) return "57P01";
+  if (err instanceof Error && err.name) return err.name;
+  return "TRANSIENT";
+}
+
+function logDbStructuredEvent(
+  level: "warn" | "error",
+  event: string,
+  meta: Record<string, unknown>,
+): void {
+  const line = JSON.stringify({
+    timestamp: new Date().toISOString(),
+    level,
+    event,
+    ...meta,
+  });
+  if (level === "error") {
+    console.error(line);
+  } else {
+    console.warn(line);
+  }
 }
 
 // Ensure environment variables are loaded in server runtime (e.g. Vite dev server or standalone node)
@@ -52,8 +104,12 @@ function ensureEnvironmentLoaded(): void {
 
   if (!process.env.DATABASE_URL && typeof process !== "undefined") {
     try {
-      const fs = (globalThis as any).require ? (globalThis as any).require("node:fs") : null;
-      const path = (globalThis as any).require ? (globalThis as any).require("node:path") : null;
+      const fs = (globalThis as any).require
+        ? (globalThis as any).require("node:fs")
+        : null;
+      const path = (globalThis as any).require
+        ? (globalThis as any).require("node:path")
+        : null;
       if (fs && path) {
         const envPath = path.resolve(process.cwd(), ".env");
         if (fs.existsSync(envPath)) {
@@ -84,32 +140,73 @@ function ensureEnvironmentLoaded(): void {
   }
 }
 
-// Bounded retry helper for idempotent operations and connection recovery
+export interface TransientRetryOptions {
+  maxRetries?: number;
+  baseDelayMs?: number;
+}
+
+// Bounded retry helper with exponential backoff for idempotent operations only
 export async function withTransientRetry<T>(
   fn: () => Promise<T>,
   operationName = "Database read",
-  onTransientError?: () => Promise<void> | void,
+  onTransientErrorOrOptions?:
+    (() => Promise<void> | void) | TransientRetryOptions,
+  maybeOptions?: TransientRetryOptions,
 ): Promise<T> {
-  try {
-    return await fn();
-  } catch (err: unknown) {
-    if (isTransientDbError(err)) {
-      const errCode = (err as any)?.code || (err instanceof Error ? err.name : "TRANSIENT");
-      console.warn(
-        `[DB Notice] ${operationName} encountered transient connection state (${errCode}). Reconnecting after backoff...`,
-      );
+  const onTransientError =
+    typeof onTransientErrorOrOptions === "function"
+      ? onTransientErrorOrOptions
+      : undefined;
+  const options =
+    typeof onTransientErrorOrOptions === "object" &&
+    onTransientErrorOrOptions !== null
+      ? onTransientErrorOrOptions
+      : maybeOptions;
+
+  const maxRetries = Math.max(0, Math.min(options?.maxRetries ?? 2, 4));
+  const baseDelayMs = Math.max(50, options?.baseDelayMs ?? 250);
+
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err: unknown) {
+      if (!isTransientDbError(err)) {
+        throw err;
+      }
+
+      const errorCode = extractSafeDbErrorCode(err);
+      if (attempt >= maxRetries) {
+        logDbStructuredEvent("error", "db_transient_retries_exhausted", {
+          operation: operationName,
+          errorCode,
+          attempts: attempt + 1,
+        });
+        throw err;
+      }
+
+      attempt += 1;
+      const jitterMs = Math.floor(Math.random() * 100);
+      const delayMs = baseDelayMs * Math.pow(2, attempt - 1) + jitterMs;
+
+      logDbStructuredEvent("warn", "db_transient_retry", {
+        operation: operationName,
+        errorCode,
+        attempt,
+        maxRetries,
+        backoffMs: delayMs,
+      });
+
       if (onTransientError) {
         try {
           await onTransientError();
         } catch {
-          // ignore disconnect failure
+          // ignore recovery hook failure
         }
       }
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      // Single bounded retry
-      return await fn();
+
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
-    throw err;
   }
 }
 
@@ -130,7 +227,7 @@ function getTestStore(modelName: string): Map<string, any> {
   return testIsolatedStores.get(key)!;
 }
 
-function getEffectiveDatabaseUrl(): string {
+export function getEffectiveDatabaseUrl(): string {
   ensureEnvironmentLoaded();
   const url = process.env.DATABASE_URL || "";
   if (!url) return url;
@@ -153,7 +250,10 @@ function getEffectiveDatabaseUrl(): string {
       parsed.searchParams.set("connection_limit", "10");
     }
     // If using a pooled hostname (-pooler), ensure pgbouncer mode is enabled
-    if (parsed.hostname.includes("-pooler") && !parsed.searchParams.has("pgbouncer")) {
+    if (
+      parsed.hostname.includes("-pooler") &&
+      !parsed.searchParams.has("pgbouncer")
+    ) {
       parsed.searchParams.set("pgbouncer", "true");
     }
     return parsed.toString();
@@ -172,23 +272,33 @@ function createPrismaClient(): PrismaClient {
   // Load PrismaClient constructor safely in Node/Nitro runtime
   let PrismaClientConstructor: any;
 
-  if (typeof process !== "undefined" && typeof (process as any).getBuiltinModule === "function") {
+  if (
+    typeof process !== "undefined" &&
+    typeof (process as any).getBuiltinModule === "function"
+  ) {
     try {
       const nodeModule = (process as any).getBuiltinModule("node:module");
       if (nodeModule?.createRequire) {
         const req = nodeModule.createRequire(import.meta.url);
         const imported = req("../generated/prisma/index.js");
-        PrismaClientConstructor = imported.PrismaClient || imported.default?.PrismaClient;
+        PrismaClientConstructor =
+          imported.PrismaClient || imported.default?.PrismaClient;
       }
     } catch {
       // ignore
     }
   }
 
-  if (!PrismaClientConstructor && typeof (globalThis as any).require === "function") {
+  if (
+    !PrismaClientConstructor &&
+    typeof (globalThis as any).require === "function"
+  ) {
     try {
-      const imported = (globalThis as any).require("../generated/prisma/index.js");
-      PrismaClientConstructor = imported.PrismaClient || imported.default?.PrismaClient;
+      const imported = (globalThis as any).require(
+        "../generated/prisma/index.js",
+      );
+      PrismaClientConstructor =
+        imported.PrismaClient || imported.default?.PrismaClient;
     } catch {
       // ignore
     }
@@ -196,9 +306,13 @@ function createPrismaClient(): PrismaClient {
 
   if (!PrismaClientConstructor && typeof process !== "undefined") {
     try {
-      const dynamicRequire = new Function("modulePath", "return require(modulePath)");
+      const dynamicRequire = new Function(
+        "modulePath",
+        "return require(modulePath)",
+      );
       const imported = dynamicRequire("../generated/prisma/index.js");
-      PrismaClientConstructor = imported.PrismaClient || imported.default?.PrismaClient;
+      PrismaClientConstructor =
+        imported.PrismaClient || imported.default?.PrismaClient;
     } catch {
       // ignore
     }
@@ -254,7 +368,8 @@ function executeTestStoreOperation(mName: string, fnName: string, args: any[]) {
     const id = data.id || nextTestId();
     const record = { ...data, id };
     store.set(id, record);
-    if (record.primary_source_url) store.set("url:" + record.primary_source_url, record);
+    if (record.primary_source_url)
+      store.set("url:" + record.primary_source_url, record);
     if (record.source_url) store.set("url:" + record.source_url, record);
     if (record.email) store.set("email:" + record.email, record);
     if (record.key) store.set("key:" + record.key, record);
@@ -266,7 +381,9 @@ function executeTestStoreOperation(mName: string, fnName: string, args: any[]) {
     const data = args[0]?.data || {};
     let existing =
       (where.id ? store.get(where.id) : null) ||
-      (where.primary_source_url ? store.get("url:" + where.primary_source_url) : null) ||
+      (where.primary_source_url
+        ? store.get("url:" + where.primary_source_url)
+        : null) ||
       (where.source_url ? store.get("url:" + where.source_url) : null) ||
       (where.email ? store.get("email:" + where.email) : null) ||
       (where.key ? store.get("key:" + where.key) : null);
@@ -299,7 +416,8 @@ function executeTestStoreOperation(mName: string, fnName: string, args: any[]) {
       id: existing.id || where.id || nextTestId(),
     };
     store.set(updated.id, updated);
-    if (updated.primary_source_url) store.set("url:" + updated.primary_source_url, updated);
+    if (updated.primary_source_url)
+      store.set("url:" + updated.primary_source_url, updated);
     if (updated.source_url) store.set("url:" + updated.source_url, updated);
     if (updated.email) store.set("email:" + updated.email, updated);
     if (updated.key) store.set("key:" + updated.key, updated);
@@ -311,7 +429,10 @@ function executeTestStoreOperation(mName: string, fnName: string, args: any[]) {
     const whereKeys = Object.keys(where);
     if (whereKeys.length === 1) {
       if (where.id && store.has(where.id)) return store.get(where.id);
-      if (where.primary_source_url && store.has("url:" + where.primary_source_url)) {
+      if (
+        where.primary_source_url &&
+        store.has("url:" + where.primary_source_url)
+      ) {
         return store.get("url:" + where.primary_source_url);
       }
       if (where.source_url && store.has("url:" + where.source_url)) {
@@ -330,7 +451,11 @@ function executeTestStoreOperation(mName: string, fnName: string, args: any[]) {
         if (v && typeof v === "object" && "equals" in (v as any)) {
           const eqVal = (v as any).equals;
           const isInsensitive = (v as any).mode === "insensitive";
-          if (isInsensitive && typeof item[k] === "string" && typeof eqVal === "string") {
+          if (
+            isInsensitive &&
+            typeof item[k] === "string" &&
+            typeof eqVal === "string"
+          ) {
             if (item[k].toLowerCase() !== eqVal.toLowerCase()) {
               match = false;
               break;
@@ -371,25 +496,43 @@ function executeTestStoreOperation(mName: string, fnName: string, args: any[]) {
             }
             if ("gte" in (v as any)) {
               const gteVal =
-                (v as any).gte instanceof Date ? (v as any).gte.getTime() : (v as any).gte;
-              const itemVal = item[k] instanceof Date ? item[k].getTime() : item[k];
-              if (itemVal === null || itemVal === undefined || itemVal < gteVal) return false;
+                (v as any).gte instanceof Date
+                  ? (v as any).gte.getTime()
+                  : (v as any).gte;
+              const itemVal =
+                item[k] instanceof Date ? item[k].getTime() : item[k];
+              if (itemVal === null || itemVal === undefined || itemVal < gteVal)
+                return false;
             }
             if ("lte" in (v as any)) {
               const lteVal =
-                (v as any).lte instanceof Date ? (v as any).lte.getTime() : (v as any).lte;
-              const itemVal = item[k] instanceof Date ? item[k].getTime() : item[k];
-              if (itemVal === null || itemVal === undefined || itemVal > lteVal) return false;
+                (v as any).lte instanceof Date
+                  ? (v as any).lte.getTime()
+                  : (v as any).lte;
+              const itemVal =
+                item[k] instanceof Date ? item[k].getTime() : item[k];
+              if (itemVal === null || itemVal === undefined || itemVal > lteVal)
+                return false;
             }
             if ("gt" in (v as any)) {
-              const gtVal = (v as any).gt instanceof Date ? (v as any).gt.getTime() : (v as any).gt;
-              const itemVal = item[k] instanceof Date ? item[k].getTime() : item[k];
-              if (itemVal === null || itemVal === undefined || itemVal <= gtVal) return false;
+              const gtVal =
+                (v as any).gt instanceof Date
+                  ? (v as any).gt.getTime()
+                  : (v as any).gt;
+              const itemVal =
+                item[k] instanceof Date ? item[k].getTime() : item[k];
+              if (itemVal === null || itemVal === undefined || itemVal <= gtVal)
+                return false;
             }
             if ("lt" in (v as any)) {
-              const ltVal = (v as any).lt instanceof Date ? (v as any).lt.getTime() : (v as any).lt;
-              const itemVal = item[k] instanceof Date ? item[k].getTime() : item[k];
-              if (itemVal === null || itemVal === undefined || itemVal >= ltVal) return false;
+              const ltVal =
+                (v as any).lt instanceof Date
+                  ? (v as any).lt.getTime()
+                  : (v as any).lt;
+              const itemVal =
+                item[k] instanceof Date ? item[k].getTime() : item[k];
+              if (itemVal === null || itemVal === undefined || itemVal >= ltVal)
+                return false;
             }
             if ("equals" in (v as any)) {
               if (
@@ -397,7 +540,8 @@ function executeTestStoreOperation(mName: string, fnName: string, args: any[]) {
                 typeof item[k] === "string" &&
                 typeof (v as any).equals === "string"
               ) {
-                if (item[k].toLowerCase() !== (v as any).equals.toLowerCase()) return false;
+                if (item[k].toLowerCase() !== (v as any).equals.toLowerCase())
+                  return false;
               } else if (item[k] !== (v as any).equals) {
                 return false;
               }
@@ -410,10 +554,15 @@ function executeTestStoreOperation(mName: string, fnName: string, args: any[]) {
       });
     }
     if (args[0]?.orderBy) {
-      const [sortField, sortDir] = Object.entries(args[0].orderBy)[0] as [string, string];
+      const [sortField, sortDir] = Object.entries(args[0].orderBy)[0] as [
+        string,
+        string,
+      ];
       items.sort((a, b) => {
-        const aVal = a[sortField] instanceof Date ? a[sortField].getTime() : a[sortField];
-        const bVal = b[sortField] instanceof Date ? b[sortField].getTime() : b[sortField];
+        const aVal =
+          a[sortField] instanceof Date ? a[sortField].getTime() : a[sortField];
+        const bVal =
+          b[sortField] instanceof Date ? b[sortField].getTime() : b[sortField];
         if (aVal === bVal) return 0;
         if (sortDir === "desc") return aVal > bVal ? -1 : 1;
         return aVal < bVal ? -1 : 1;
@@ -448,18 +597,23 @@ function wrapPrismaWithResilience(actualClient: any): PrismaClient {
             return null;
           }
 
-          // Live runtime: Wrap $transaction with bounded transient reconnect retry
-          return await withTransientRetry(
-            () => target.$transaction(...args),
-            "Database.$transaction",
-            async () => {
-              try {
-                await target.$disconnect();
-              } catch {
-                // ignore
-              }
-            },
-          );
+          // Live runtime: Never blindly retry $transaction as transactions perform non-idempotent mutations.
+          try {
+            return await target.$transaction(...args);
+          } catch (err: unknown) {
+            if (isTransientDbError(err)) {
+              logDbStructuredEvent(
+                "error",
+                "db_transaction_transient_failure",
+                {
+                  operation: "Database.$transaction",
+                  errorCode: extractSafeDbErrorCode(err),
+                  retried: false,
+                },
+              );
+            }
+            throw err;
+          }
         };
       }
 
@@ -485,10 +639,13 @@ function wrapPrismaWithResilience(actualClient: any): PrismaClient {
                 return executeTestStoreOperation(mName, fnName, args);
               }
 
-              // Read operations: Apply bounded transient retry with connection drop
+              // Read operations: Apply bounded transient retry with exponential backoff.
+              // Do NOT call target.$disconnect() on the shared singleton so concurrent requests are not disrupted.
               const isReadOp =
                 fnName === "findUnique" ||
+                fnName === "findUniqueOrThrow" ||
                 fnName === "findFirst" ||
+                fnName === "findFirstOrThrow" ||
                 fnName === "findMany" ||
                 fnName === "count" ||
                 fnName === "aggregate" ||
@@ -498,17 +655,22 @@ function wrapPrismaWithResilience(actualClient: any): PrismaClient {
                 return await withTransientRetry(
                   () => originalMethod.apply(mTarget, args),
                   `${mName}.${fnName}`,
-                  async () => {
-                    try {
-                      await target.$disconnect();
-                    } catch {
-                      // ignore
-                    }
-                  },
                 );
               }
-              // Write operations: Execute directly without blind retries to prevent duplicate mutations
-              return await originalMethod.apply(mTarget, args);
+
+              // Write operations: Execute directly without retries to prevent duplicate SOS alerts, posts, or mutations.
+              try {
+                return await originalMethod.apply(mTarget, args);
+              } catch (err: unknown) {
+                if (isTransientDbError(err)) {
+                  logDbStructuredEvent("error", "db_write_transient_failure", {
+                    operation: `${mName}.${fnName}`,
+                    errorCode: extractSafeDbErrorCode(err),
+                    retried: false,
+                  });
+                }
+                throw err;
+              }
             };
           },
         });
@@ -527,7 +689,9 @@ function wrapPrismaWithResilience(actualClient: any): PrismaClient {
 
 export function getPrismaClient(): PrismaClient {
   if (typeof window !== "undefined") {
-    throw new Error("db.ts is a server-only module and cannot be accessed in the browser.");
+    throw new Error(
+      "db.ts is a server-only module and cannot be accessed in the browser.",
+    );
   }
 
   if (

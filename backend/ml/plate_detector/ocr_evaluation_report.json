@@ -1,0 +1,30 @@
+{
+  "evaluation_timestamp_utc": "2026-12-20T06:48:33.613017+00:00",
+  "status": "EVALUATION_PENDING",
+  "reason": "No human-verified readable ground-truth samples are available yet.",
+  "sample_summary": {
+    "total_samples": 10,
+    "reviewed_readable_count": 0,
+    "reviewed_excluded_count": 0,
+    "pending_review_count": 10
+  },
+  "metrics": {
+    "character_error_rate_mean": null,
+    "character_error_rate_micro": null,
+    "exact_match_accuracy_percent": null,
+    "character_level_accuracy_percent": null,
+    "word_error_rate_mean": null,
+    "invalid_registration_format_rate_percent": null
+  },
+  "latency_ms": {
+    "samples_timed": 0,
+    "mean_ms": null,
+    "median_ms": null
+  },
+  "confusion_analysis": null,
+  "preprocessing_ab_comparison": null,
+  "fine_tuning_recommendation": {
+    "fine_tuning_performed": false,
+    "reason": "Insufficient verified labelled plate crops (< 200 minimum). Use preprocessing improvements and collect >= 200 verified crops before fine-tuning PaddleOCR recognition."
+  }
+}

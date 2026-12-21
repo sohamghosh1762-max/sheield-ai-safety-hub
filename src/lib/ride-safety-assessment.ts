@@ -95,14 +95,41 @@ export interface RideSafetyVerificationReport {
 
 /**
  * Normalizes Indian registration plates (Standard RTO and Bharat Series).
- * Strips whitespace, hyphens, and dots, transforming to uppercase alphanumeric.
+ * Strips whitespace, hyphens, and dots, transforms to uppercase alphanumeric,
+ * and conservatively removes standalone IND/INDIA prefix or suffix artifacts.
  */
 export function normalizeRegistrationNumber(input: string | null | undefined): string {
   if (!input) return "";
-  return input
+  let cleaned = input
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, "");
+
+  const isPlateFormat = (val: string) =>
+    /^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$/.test(val) ||
+    /^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$/.test(val);
+
+  for (const aff of ["INDIA", "IND"]) {
+    if (cleaned.startsWith(aff) && cleaned.length - aff.length >= 7) {
+      const candidate = cleaned.slice(aff.length);
+      if (isPlateFormat(candidate) || candidate.length >= 8) {
+        cleaned = candidate;
+        break;
+      }
+    }
+  }
+
+  for (const aff of ["INDIA", "IND"]) {
+    if (cleaned.endsWith(aff) && cleaned.length - aff.length >= 7) {
+      const candidate = cleaned.slice(0, -aff.length);
+      if (isPlateFormat(candidate) || candidate.length >= 8) {
+        cleaned = candidate;
+        break;
+      }
+    }
+  }
+
+  return cleaned;
 }
 
 /**

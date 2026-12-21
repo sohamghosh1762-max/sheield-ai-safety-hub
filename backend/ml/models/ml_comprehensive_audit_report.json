@@ -1,0 +1,230 @@
+{
+  "audit_metadata": {
+    "project": "SHEield AI",
+    "audit_scope": "Repository-wide ML Training, Testing, Validation, Dataset Quality & Production Eligibility Audit",
+    "audit_date": "2026-12-20",
+    "auditor_policy": "Evidence-based verification from repository artifacts, source code, and live test runs; zero fabricated labels or metrics."
+  },
+  "models": [
+    {
+      "id": "yolo11n_plate_detector",
+      "name": "YOLOv11n Number-Plate Detector",
+      "algorithm": "Ultralytics YOLOv11n (CNN Object Detection)",
+      "training_script": "backend/ml/plate_detector/train_detector.py",
+      "evaluation_script": "backend/ml/plate_detector/evaluate.py",
+      "artifact": "backend/ml/models/plate_detector_best.pt",
+      "metrics_report": "backend/ml/models/plate_detector_eval_summary.json",
+      "dataset": {
+        "split": "held-out test",
+        "num_images": 802,
+        "num_ground_truth_boxes": 852
+      },
+      "metrics": {
+        "precision": 0.971153201802415,
+        "recall": 0.9483350205680418,
+        "map50": 0.9741336593254785,
+        "map50_95": 0.6814977542377305,
+        "fitness": 0.6815,
+        "latency_ms": {
+          "preprocess": 1.2289,
+          "inference": 3.8555,
+          "postprocess": 1.4304,
+          "total": 6.5147
+        }
+      },
+      "lifecycle_status": "VALIDATED_DETECTOR",
+      "production_eligible": true,
+      "notes": "Evaluated on held-out test split (802 images, 852 boxes) on Tesla T4 at imgsz=640, batch=32."
+    },
+    {
+      "id": "paddleocr_plate_reader",
+      "name": "PaddleOCR License Plate Text Recognition",
+      "algorithm": "PaddleOCR (en, use_textline_orientation=True)",
+      "inference_pipeline": "backend/ml/plate_detector/pipeline.py",
+      "evaluation_script": "backend/ml/plate_detector/benchmark_ocr.py",
+      "metrics_report": "backend/ml/plate_detector/experiments/ocr_validation_sample_benchmark.json",
+      "dataset": {
+        "sample_csv": "backend/ml/plate_detector/experiments/ocr_validation_sample_benchmark.csv",
+        "total_sampled": 10,
+        "random_seed": 42,
+        "ground_truth_reviewed": false,
+        "reviewed_readable_count": 0
+      },
+      "metrics": {
+        "exact_match_rate_percent": null,
+        "mean_character_error_rate": null
+      },
+      "lifecycle_status": "EVALUATION_PENDING",
+      "production_eligible": false,
+      "notes": "Ground-truth plate text columns in ocr_validation_sample_benchmark.csv are unannotated; CER and exact-match accuracy cannot be claimed until human review is completed."
+    },
+    {
+      "id": "route_risk_rf_gb_ensemble",
+      "name": "Route-Risk Ensemble (RF + GB)",
+      "algorithm": "VotingClassifier (RandomForestClassifier + GradientBoostingClassifier)",
+      "training_script": "backend/ml/train.py",
+      "inference_script": "backend/ml/predict.py",
+      "dataset_loader": "backend/ml/dataset_loader.py",
+      "artifact": "backend/ml/models/safety_risk_model.joblib",
+      "artifact_sha256": "01a56f34bb98d96d2615e09ff0400ad5acc41a004505277152742685e14a8dd3",
+      "version": "v1.0.0-rf-ensemble",
+      "metrics_report": "backend/ml/models/metrics.json",
+      "dataset": {
+        "source": "Synthetic generator in backend/ml/dataset_loader.py (np.random.seed(42))",
+        "total_samples": 1200,
+        "train_samples": 960,
+        "test_samples": 240,
+        "features": 14,
+        "class_distribution": {
+          "Low": 600,
+          "Moderate": 420,
+          "High": 140,
+          "Critical": 40
+        }
+      },
+      "metrics": {
+        "accuracy": 0.8375,
+        "precision_macro": 0.7614,
+        "precision_weighted": 0.83,
+        "recall_macro": 0.6747,
+        "recall_weighted": 0.8375,
+        "f1_macro": 0.7076,
+        "f1_weighted": 0.8302,
+        "ovr_roc_auc": 0.9553,
+        "cv_f1_mean": 0.8479,
+        "cv_f1_std": 0.0343,
+        "critical_recall": 0.375,
+        "confusion_matrix_labels": ["Low", "Moderate", "High", "Critical"],
+        "confusion_matrix": [
+          [116, 4, 0, 0],
+          [16, 66, 1, 1],
+          [0, 11, 16, 1],
+          [0, 1, 4, 3]
+        ]
+      },
+      "lifecycle_status": "EXPERIMENTAL",
+      "production_eligible": false,
+      "notes": "Synthetic data only: labels are deterministically generated from a linear combination of the 14 input features plus Gaussian noise (sigma=2.5). Critical-class recall is 0.375 (3/8). Blocked from automated safety actions by inspectRiskModelLifecycle() in src/lib/ml-service.server.ts."
+    },
+    {
+      "id": "xgboost_route_risk",
+      "name": "XGBoost Route-Risk Predictor",
+      "algorithm": "XGBoost",
+      "module_dir": "ml/safety_intelligence/",
+      "metrics_report": "backend/ml/models/xgboost_audit_report.json",
+      "dataset": {
+        "source": "Awaiting verified empirical route-incident dataset",
+        "synthetic_training_rejected": true
+      },
+      "metrics": null,
+      "lifecycle_status": "AWAITING_DATASET",
+      "production_eligible": false,
+      "notes": "Production inference intentionally disabled until a properly labelled empirical dataset is available and validated."
+    },
+    {
+      "id": "tfidf_news_classifier",
+      "name": "TF-IDF + Logistic Regression News Classifier",
+      "algorithm": "FeatureUnion(Word TF-IDF (1,2) + Char TF-IDF (3,5)) -> LogisticRegression(class_weight='balanced', C=6.0)",
+      "training_script": "backend/ml/news_classifier/train_classifier.py",
+      "artifact": "backend/ml/models/news_relevance_model.joblib",
+      "version": "v2.0.0-sklearn-calibrated",
+      "metrics_reports": [
+        "backend/ml/models/news_classification_metrics.json",
+        "backend/ml/models/tfidf_news_classification_metrics.json"
+      ],
+      "dataset": {
+        "train_samples": 24,
+        "test_samples": 6,
+        "feature_count": 5213,
+        "overlap_checks": {
+          "id_overlap": 0,
+          "url_overlap": 0,
+          "entity_overlap": 0,
+          "max_4_shingle_jaccard": 0.2629
+        }
+      },
+      "metrics": {
+        "accuracy": 0.8333,
+        "macro_precision": 0.4167,
+        "weighted_precision": 0.6944,
+        "macro_recall": 0.5,
+        "weighted_recall": 0.8333,
+        "macro_f1": 0.4545,
+        "weighted_f1": 0.7576,
+        "inference_latency_ms_per_sample": 0.2992,
+        "confusion_matrix_labels": ["HISTORICAL_CASE", "RELEVANT_INCIDENT"],
+        "confusion_matrix": [
+          [0, 1],
+          [0, 5]
+        ],
+        "is_calibrated": false,
+        "acceptance_criteria_passed": false
+      },
+      "lifecycle_status": "EXPERIMENTAL_SMALL_SAMPLE",
+      "production_eligible": false,
+      "notes": "Test set has only n=6 samples (<20 minimum), 5 of 7 classes missing in test split, and 0 Hindi/Bengali test samples. Fixed missing 'import numpy as np' in train_classifier.py."
+    },
+    {
+      "id": "census_2011_kmeans",
+      "name": "West Bengal Census 2011 Demographic Segmentation",
+      "algorithm": "SimpleImputer(median) + StandardScaler + KMeans(K=3, n_init=20, random_state=42)",
+      "module_dir": "ml/census/",
+      "dataset": {
+        "reference_year": 2011,
+        "level": "SUB_DISTRICT (residence_type=TOTAL)",
+        "total_rows": 360,
+        "districts": 19,
+        "train_rows": 297,
+        "train_districts": 15,
+        "holdout_rows": 63,
+        "holdout_districts": 4,
+        "district_overlap": 0
+      },
+      "metrics": {
+        "train_silhouette": 0.2327,
+        "seed_stability_ari": 0.9241,
+        "holdout_silhouette": 0.1945,
+        "holdout_davies_bouldin": 1.4504
+      },
+      "lifecycle_status": "ANALYTICAL_SEGMENTATION_ONLY",
+      "production_eligible": true,
+      "notes": "Preprocessing fit on train only. Supervised 2024 population forecasting is explicitly gated ('Supervised population forecasting is not supported by the current dataset.')."
+    },
+    {
+      "id": "lgd_2024_matching",
+      "name": "LGD 2024 Administrative Entity Matching Engine",
+      "algorithm": "Deterministic normalization + fuzzy administrative matching",
+      "module_dir": "ml/lgd/",
+      "dataset": {
+        "total_records": 370,
+        "breakdown": {
+          "STATE": 1,
+          "DISTRICT": 23,
+          "SUB_DISTRICT": 346
+        },
+        "snapshot_status": "UNVERIFIED",
+        "reviewed_cases": 38,
+        "entity_groups": 34,
+        "train_cases": 30,
+        "holdout_cases": 8,
+        "group_overlap": 0,
+        "random_seed": 42,
+        "ncrb_crosswalk": {
+          "total_reporting_units": 39,
+          "civil_units_linked": 15,
+          "civil_rows_linked": 9855,
+          "police_railway_units_excluded": 24,
+          "police_railway_rows_null": 15768
+        }
+      },
+      "metrics": {
+        "holdout_exact_accuracy": 1.0,
+        "holdout_f1": 1.0,
+        "train_top3_fuzzy_recall": 1.0
+      },
+      "lifecycle_status": "VERIFIED_REFERENCE_ENGINE",
+      "production_eligible": true,
+      "notes": "Strictly an administrative reference/matching engine; not used as a supervised crime-prediction model."
+    }
+  ]
+}

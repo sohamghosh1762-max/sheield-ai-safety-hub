@@ -129,15 +129,25 @@ def normalize_indian_plate(raw_text: str) -> Tuple[str, bool, str]:
     # 1. Clean all non-alphanumeric characters and uppercase
     cleaned = re.sub(r"[^A-Za-z0-9]", "", raw_text).upper()
 
-    # 2. Extract potential plate candidate substring
-    # Common OCR prefix artifacts like 'IND', 'INDIA', etc.
-    if cleaned.startswith("INDIA") and len(cleaned) > 8:
-        cleaned = cleaned[5:]
-    elif cleaned.startswith("IND") and len(cleaned) > 7:
-        cleaned = cleaned[3:]
-
     rto_pattern = re.compile(r"^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$")
     bh_pattern = re.compile(r"^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$")
+
+    # 2. Conservatively strip standalone country identifier prefixes/suffixes ('INDIA' or 'IND')
+    # Only strip when the remaining string is long enough to be a registration plate
+    # or matches a valid Indian registration format, never touching arbitrary trailing letters.
+    for aff in ("INDIA", "IND"):
+        if cleaned.startswith(aff) and len(cleaned) - len(aff) >= 7:
+            candidate = cleaned[len(aff):]
+            if rto_pattern.match(candidate) or bh_pattern.match(candidate) or len(candidate) >= 8:
+                cleaned = candidate
+                break
+
+    for aff in ("INDIA", "IND"):
+        if cleaned.endswith(aff) and len(cleaned) - len(aff) >= 7:
+            candidate = cleaned[:-len(aff)]
+            if rto_pattern.match(candidate) or bh_pattern.match(candidate) or len(candidate) >= 8:
+                cleaned = candidate
+                break
 
     if rto_pattern.match(cleaned):
         return cleaned, True, "STANDARD_RTO"

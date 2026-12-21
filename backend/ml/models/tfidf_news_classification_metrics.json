@@ -1,0 +1,116 @@
+{
+  "modelName": "SHEield Multilingual News Relevance Classifier (Word + Char TF-IDF + LogisticRegression)",
+  "modelVersion": "v2.0.0-sklearn-tfidf",
+  "implementationUsedByApp": "backend/ml/news_classifier/train_classifier.py (served via worker.py / news-worker.server.ts)",
+  "datasetSource": "backend/data/news_relevance_dataset.json",
+  "datasetVersion": "sheield-safety-ml-v1.0",
+  "evaluatedAt": "2026-12-19T04:19:58.149205+00:00",
+  "sampleCounts": {
+    "totalDatasetSamples": 30,
+    "trainSamples": 24,
+    "trainBreakdown": {
+      "train": 20,
+      "validation": 4
+    },
+    "testSamples": 6
+  },
+  "featureExtraction": {
+    "wordTfidf": {
+      "ngram_range": [
+        1,
+        2
+      ],
+      "max_features": 3000,
+      "sublinear_tf": true
+    },
+    "charTfidf": {
+      "analyzer": "char",
+      "ngram_range": [
+        3,
+        5
+      ],
+      "max_features": 4000,
+      "sublinear_tf": true
+    },
+    "featureUnionVocabularySize": 5213
+  },
+  "calibration": {
+    "isCalibrated": false,
+    "minTrainClassCount": 1,
+    "note": "Platt sigmoid calibration (CalibratedClassifierCV) skipped because rarest training class has < 5 samples; fitted balanced LogisticRegression directly."
+  },
+  "metrics": {
+    "accuracy": 0.8333,
+    "accuracyPct": 83.33,
+    "macroPrecision": 0.4167,
+    "macroRecall": 0.5,
+    "macroF1": 0.4545,
+    "weightedPrecision": 0.6944,
+    "weightedRecall": 0.8333,
+    "weightedF1": 0.7576,
+    "inferenceLatencyMsPerSample": 0.2992,
+    "perClass": {
+      "HISTORICAL_CASE": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 1
+      },
+      "RELEVANT_INCIDENT": {
+        "precision": 0.8333,
+        "recall": 1.0,
+        "f1": 0.9091,
+        "support": 5
+      }
+    },
+    "confusionMatrix": {
+      "labels": [
+        "HISTORICAL_CASE",
+        "RELEVANT_INCIDENT"
+      ],
+      "matrix": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          5
+        ]
+      ]
+    },
+    "perLanguage": {
+      "en": {
+        "count": 6,
+        "accuracy": 0.8333
+      }
+    }
+  },
+  "leakageChecks": {
+    "idOverlapCount": 0,
+    "urlOverlapCount": 0,
+    "incidentEntityGroupOverlapCount": 0,
+    "maxChar4ShingleJaccardAcrossSplits": 0.2629,
+    "nearDuplicatePairsAbove085": [],
+    "vectorizerFitOnTrainOnly": true
+  },
+  "classCoverage": {
+    "testClassSupport": {
+      "HISTORICAL_CASE": 1,
+      "RELEVANT_INCIDENT": 5
+    },
+    "missingFromTestSet": [
+      "POLICY_LEGAL",
+      "GENERAL_ADVICE",
+      "STATISTICS_REPORT",
+      "UNRELATED",
+      "INSUFFICIENT_INFO"
+    ]
+  },
+  "evaluationLimitations": [
+    "Held-out test set has only 6 samples (5 RELEVANT_INCIDENT, 1 HISTORICAL_CASE).",
+    "5 of 7 relevance classes (POLICY_LEGAL, UNRELATED, GENERAL_ADVICE, STATISTICS_REPORT, INSUFFICIENT_INFO) have 0 support in the test split.",
+    "All 6 held-out test samples are English (en); Hindi (hi) and Bengali (bn) have 0 held-out test samples.",
+    "Not statistically sufficient to claim production readiness; requires >= 20+ stratified held-out gold samples across all classes and languages."
+  ]
+}
