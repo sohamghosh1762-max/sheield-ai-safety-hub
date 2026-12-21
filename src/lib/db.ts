@@ -19,8 +19,8 @@ const isTestEnvironment =
       )));
 
 // Detect transient PostgreSQL / Neon serverless connection errors
-export function isTransientDbError(err: unknown): boolean {
-  if (!err) return false;
+export function isTransientDbError(err: unknown, depth = 0): boolean {
+  if (!err || depth > 3) return false;
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   const code = String((err as any)?.code || "").toUpperCase();
   const sqlState = String(
@@ -49,7 +49,7 @@ export function isTransientDbError(err: unknown): boolean {
     return true;
   }
 
-  return (
+  const matchesTransientMessage =
     msg.includes("57p01") ||
     msg.includes("e57p01") ||
     msg.includes("terminating connection due to administrator command") ||
@@ -57,17 +57,35 @@ export function isTransientDbError(err: unknown): boolean {
     msg.includes("can't reach database server") ||
     msg.includes("connection pool timeout") ||
     msg.includes("connection terminated unexpectedly") ||
+    msg.includes("error in postgresql connection") ||
+    msg.includes("kind: closed") ||
+    msg.includes("kind: unexpectedeof") ||
+    msg.includes("connection closed") ||
     msg.includes("closed connection") ||
-    msg.includes("socket closed")
-  );
+    msg.includes("connection reset") ||
+    msg.includes("broken pipe") ||
+    msg.includes("socket closed");
+
+  if (matchesTransientMessage) {
+    return true;
+  }
+
+  if (typeof err === "object" && "cause" in err && (err as any).cause) {
+    return isTransientDbError((err as any).cause, depth + 1);
+  }
+
+  return false;
 }
 
 function extractSafeDbErrorCode(err: unknown): string {
   if (!err) return "UNKNOWN";
   const code = (err as any)?.code || (err as any)?.meta?.code;
   if (typeof code === "string" && code.length > 0) return code;
-  const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("57P01") || msg.includes("E57P01")) return "57P01";
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  if (msg.includes("57p01") || msg.includes("e57p01")) return "57P01";
+  if (msg.includes("kind: closed") || msg.includes("error in postgresql connection")) {
+    return "POSTGRES_CLOSED";
+  }
   if (err instanceof Error && err.name) return err.name;
   return "TRANSIENT";
 }
@@ -676,6 +694,16 @@ function wrapPrismaWithResilience(actualClient: any): PrismaClient {
         });
       }
 
+      if (modelName === "$queryRaw" || modelName === "$queryRawUnsafe") {
+        const rawFn = target[modelName].bind(target);
+        return async (...args: any[]) => {
+          return await withTransientRetry(
+            () => rawFn(...args),
+            `Database.${String(modelName)}`,
+          );
+        };
+      }
+
       if (typeof originalModel === "function") {
         return originalModel.bind(target);
       }
@@ -685,6 +713,27 @@ function wrapPrismaWithResilience(actualClient: any): PrismaClient {
   }) as PrismaClient;
 
   return wrappedClient;
+}
+
+const GLOBAL_SHUTDOWN_KEY = "__sheield_prisma_shutdown_registered__";
+
+function registerGracefulShutdown(): void {
+  if (typeof process === "undefined" || typeof process.once !== "function") {
+    return;
+  }
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (g[GLOBAL_SHUTDOWN_KEY]) return;
+  g[GLOBAL_SHUTDOWN_KEY] = true;
+
+  const disconnectSafely = () => {
+    const existing = globalForPrisma[GLOBAL_PRISMA_KEY];
+    if (existing && typeof existing.$disconnect === "function") {
+      existing.$disconnect().catch(() => {});
+    }
+  };
+
+  process.once("SIGTERM", disconnectSafely);
+  process.once("SIGINT", disconnectSafely);
 }
 
 export function getPrismaClient(): PrismaClient {
@@ -699,9 +748,117 @@ export function getPrismaClient(): PrismaClient {
     !(globalForPrisma[GLOBAL_PRISMA_KEY] as any).sheiConversation
   ) {
     globalForPrisma[GLOBAL_PRISMA_KEY] = createPrismaClient();
+    registerGracefulShutdown();
   }
 
   return globalForPrisma[GLOBAL_PRISMA_KEY]!;
+}
+
+export type DatabaseHealthState = "healthy" | "degraded" | "unavailable";
+
+export interface DatabaseHealthResult {
+  state: DatabaseHealthState;
+  latencyMs: number;
+  transientError?: boolean;
+  errorCode?: string;
+  cached?: boolean;
+}
+
+let lastHealthCheck: { at: number; result: DatabaseHealthResult } | null = null;
+let inflightHealthCheck: Promise<DatabaseHealthResult> | null = null;
+
+/**
+ * Lightweight, bounded SELECT 1 health probe with single-flight coalescing
+ * and short caching to avoid opening repeated connections on concurrent /api/health calls.
+ */
+export async function checkDatabaseHealth(options?: {
+  timeoutMs?: number;
+  minIntervalMs?: number;
+  probeFn?: () => Promise<unknown>;
+}): Promise<DatabaseHealthResult> {
+  const timeoutMs = Math.max(500, options?.timeoutMs ?? 3000);
+  const minIntervalMs = Math.max(0, options?.minIntervalMs ?? 5000);
+
+  if (!options?.probeFn && !process.env.DATABASE_URL) {
+    return { state: "unavailable", latencyMs: 0, errorCode: "UNCONFIGURED" };
+  }
+
+  const now = Date.now();
+  if (
+    !options?.probeFn &&
+    lastHealthCheck &&
+    now - lastHealthCheck.at < minIntervalMs
+  ) {
+    return { ...lastHealthCheck.result, cached: true };
+  }
+
+  if (!options?.probeFn && inflightHealthCheck) {
+    return inflightHealthCheck;
+  }
+
+  const runProbe = async (): Promise<DatabaseHealthResult> => {
+    const start = Date.now();
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const probePromise = options?.probeFn
+        ? withTransientRetry(options.probeFn, "Database.healthCheck", {
+            maxRetries: 1,
+            baseDelayMs: 150,
+          })
+        : getPrismaClient().$queryRaw`SELECT 1`;
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timerId = setTimeout(
+          () => reject(new Error("DB health timeout")),
+          timeoutMs,
+        );
+      });
+
+      await Promise.race([probePromise, timeoutPromise]);
+      const latencyMs = Date.now() - start;
+      const result: DatabaseHealthResult = {
+        state: latencyMs > 1500 ? "degraded" : "healthy",
+        latencyMs,
+      };
+      if (!options?.probeFn) {
+        lastHealthCheck = { at: Date.now(), result };
+      }
+      return result;
+    } catch (err: unknown) {
+      const latencyMs = Date.now() - start;
+      const transient = isTransientDbError(err);
+      const errorCode = extractSafeDbErrorCode(err);
+      logDbStructuredEvent("warn", "db_health_check_failed", {
+        state: transient ? "degraded" : "unavailable",
+        transient,
+        errorCode,
+        latencyMs,
+      });
+      const result: DatabaseHealthResult = {
+        state: transient ? "degraded" : "unavailable",
+        latencyMs,
+        transientError: transient,
+        errorCode,
+      };
+      if (!options?.probeFn) {
+        lastHealthCheck = { at: Date.now(), result };
+      }
+      return result;
+    } finally {
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+      }
+    }
+  };
+
+  if (options?.probeFn) {
+    return runProbe();
+  }
+
+  inflightHealthCheck = runProbe().finally(() => {
+    inflightHealthCheck = null;
+  });
+  return inflightHealthCheck;
 }
 
 export const db = new Proxy({} as PrismaClient, {

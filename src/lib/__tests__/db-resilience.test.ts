@@ -5,6 +5,7 @@ import {
   withTransientRetry,
   getEffectiveDatabaseUrl,
   getPrismaClient,
+  checkDatabaseHealth,
 } from "../db.ts";
 
 test("isTransientDbError detects Neon 57P01, E57P01, P1017, and socket errors", () => {
@@ -140,4 +141,108 @@ test("getPrismaClient returns a singleton instance across repeated calls", () =>
   const clientA = getPrismaClient();
   const clientB = getPrismaClient();
   assert.equal(clientA, clientB);
+});
+
+test("isTransientDbError detects Prisma PostgreSQL kind: Closed and wrapped cause errors", () => {
+  assert.equal(
+    isTransientDbError(
+      new Error(
+        "prisma:error Error in PostgreSQL connection: Error { kind: Closed, cause: None }",
+      ),
+    ),
+    true,
+  );
+  assert.equal(
+    isTransientDbError(
+      new Error("Query failed", {
+        cause: new Error("Error in PostgreSQL connection: Error { kind: Closed, cause: None }"),
+      }),
+    ),
+    true,
+  );
+});
+
+test("checkDatabaseHealth distinguishes healthy, degraded (transient), and unavailable states", async () => {
+  const healthy = await checkDatabaseHealth({
+    probeFn: async () => [{ "?column?": 1 }],
+  });
+  assert.equal(healthy.state, "healthy");
+
+  let recoveryAttempts = 0;
+  const recovered = await checkDatabaseHealth({
+    probeFn: async () => {
+      recoveryAttempts += 1;
+      if (recoveryAttempts === 1) {
+        throw new Error(
+          "Error in PostgreSQL connection: Error { kind: Closed, cause: None }",
+        );
+      }
+      return [{ "?column?": 1 }];
+    },
+  });
+  assert.equal(recovered.state, "healthy");
+  assert.equal(recoveryAttempts, 2);
+
+  const degraded = await checkDatabaseHealth({
+    probeFn: async () => {
+      throw new Error(
+        "Error in PostgreSQL connection: Error { kind: Closed, cause: None }",
+      );
+    },
+  });
+  assert.equal(degraded.state, "degraded");
+  assert.equal(degraded.transientError, true);
+
+  const unavailable = await checkDatabaseHealth({
+    probeFn: async () => {
+      const err: any = new Error("password authentication failed for user");
+      err.code = "28P01";
+      throw err;
+    },
+  });
+  assert.equal(unavailable.state, "unavailable");
+  assert.equal(unavailable.transientError, false);
+});
+
+test("Concurrent reads recover from transient kind: Closed while writes are never retried", async () => {
+  // Concurrent reads recover independently
+  const readResults = await Promise.all(
+    [1, 2, 3, 4].map(async (id) => {
+      let tries = 0;
+      return withTransientRetry(
+        async () => {
+          tries += 1;
+          if (tries === 1) {
+            throw new Error(
+              "Error in PostgreSQL connection: Error { kind: Closed, cause: None }",
+            );
+          }
+          return { id, tries };
+        },
+        `concurrent.read.${id}`,
+        { maxRetries: 2, baseDelayMs: 50 },
+      );
+    }),
+  );
+  assert.equal(readResults.length, 4);
+  for (const r of readResults) {
+    assert.equal(r.tries, 2);
+  }
+
+  // Simulated duplicate-write guard: non-idempotent SOS creation must execute once
+  let writeCalls = 0;
+  const executeSingleWrite = async () => {
+    writeCalls += 1;
+    throw new Error(
+      "Error in PostgreSQL connection: Error { kind: Closed, cause: None }",
+    );
+  };
+  await assert.rejects(
+    () =>
+      withTransientRetry(executeSingleWrite, "sosAlert.create", {
+        maxRetries: 0,
+      }),
+    /kind: Closed/,
+  );
+  assert.equal(writeCalls, 1);
 });

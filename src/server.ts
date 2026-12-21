@@ -105,47 +105,39 @@ export default {
         const { getServerEnv, resolvePythonExecutable } =
           await import("./lib/env.server");
         const validated = getServerEnv();
-        let dbHealthy = false;
-        let dbError = false;
-        if (validated.DATABASE_URL) {
-          try {
-            const { prisma } = await import("./lib/db");
-            await Promise.race([
-              prisma.$queryRaw`SELECT 1`,
-              new Promise((_, reject) =>
-                setTimeout(() => reject(new Error("DB timeout")), 3000),
-              ),
-            ]);
-            dbHealthy = true;
-          } catch (healthErr) {
-            dbError = true;
-            const { isTransientDbError } = await import("./lib/db");
-            logServerEvent(
-              "warn",
-              "health_check_db_unreachable",
-              {
-                transient: isTransientDbError(healthErr),
-                errorName:
-                  healthErr instanceof Error ? healthErr.name : "Error",
-              },
-              correlationId,
-            );
-          }
+        const { checkDatabaseHealth } = await import("./lib/db");
+        const dbHealth = validated.DATABASE_URL
+          ? await checkDatabaseHealth({ timeoutMs: 3000, minIntervalMs: 5000 })
+          : { state: "unavailable" as const, latencyMs: 0, errorCode: "UNCONFIGURED" };
+
+        const dbHealthy = dbHealth.state === "healthy";
+        const dbDegraded = dbHealth.state === "degraded";
+        if (!dbHealthy) {
+          logServerEvent(
+            "warn",
+            "health_check_db_not_healthy",
+            {
+              state: dbHealth.state,
+              transient: Boolean(dbHealth.transientError),
+              errorCode: dbHealth.errorCode ?? "UNKNOWN",
+            },
+            correlationId,
+          );
         }
         const fcmConfigured = Boolean(
           process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
           (process.env.FIREBASE_CLIENT_EMAIL &&
             process.env.FIREBASE_PRIVATE_KEY),
         );
-        const statusCode = dbHealthy ? 200 : 503;
+        const statusCode =
+          dbHealthy || (dbDegraded && !("transientError" in dbHealth && dbHealth.transientError))
+            ? 200
+            : 503;
         return new Response(
           JSON.stringify({
-            status: dbHealthy ? "ok" : "degraded",
-            database: dbHealthy
-              ? "connected"
-              : dbError
-                ? "unreachable"
-                : "unconfigured",
+            status: dbHealthy ? "ok" : dbDegraded ? "degraded" : "unavailable",
+            database: dbHealth.state,
+            databaseLatencyMs: dbHealth.latencyMs,
             externalIntegrations: {
               pythonRuntimeConfigured: Boolean(resolvePythonExecutable()),
               fcmConfigured,
