@@ -26,9 +26,21 @@ from config import get_ml_config
 
 _ML_CONFIG = get_ml_config()
 
-import cv2
+try:
+    import cv2  # type: ignore
+except ImportError:  # pragma: no cover - optional in lightweight CI environments
+    cv2 = None  # type: ignore
+
 import numpy as np
-from PIL import Image
+
+
+def _require_cv2():
+    if cv2 is None:
+        raise ImportError(
+            "OpenCV (cv2) is required for image loading and plate cropping. "
+            "Install opencv-python-headless to run image inference."
+        )
+    return cv2
 
 # Lazy global model caches
 _DETECTOR = None
@@ -71,6 +83,8 @@ def load_image(image_input: Union[str, bytes, np.ndarray, Path]) -> np.ndarray:
     if isinstance(image_input, np.ndarray):
         return image_input
 
+    cv2_mod = _require_cv2()
+
     if isinstance(image_input, (str, Path)):
         s_input = str(image_input)
         if s_input.startswith("data:image"):
@@ -78,7 +92,7 @@ def load_image(image_input: Union[str, bytes, np.ndarray, Path]) -> np.ndarray:
             base64_data = s_input.split(",", 1)[1]
             img_bytes = base64.b64decode(base64_data)
             nparr = np.frombuffer(img_bytes, np.uint8)
-            img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            img = cv2_mod.imdecode(nparr, cv2_mod.IMREAD_COLOR)
             if img is None:
                 raise ValueError("Failed to decode base64 image data URI.")
             return img
@@ -87,14 +101,14 @@ def load_image(image_input: Union[str, bytes, np.ndarray, Path]) -> np.ndarray:
         p = Path(s_input)
         if not p.exists():
             raise FileNotFoundError(f"Image file does not exist: {p}")
-        img = cv2.imread(str(p))
+        img = cv2_mod.imread(str(p))
         if img is None:
             raise ValueError(f"Failed to read image from path: {p}")
         return img
 
     if isinstance(image_input, bytes):
         nparr = np.frombuffer(image_input, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        img = cv2_mod.imdecode(nparr, cv2_mod.IMREAD_COLOR)
         if img is None:
             raise ValueError("Failed to decode raw image bytes.")
         return img
@@ -106,7 +120,8 @@ def crop_image_to_base64(crop_bgr: np.ndarray) -> str:
     """Encode cropped BGR image as a JPEG base64 data URI."""
     if crop_bgr is None or crop_bgr.size == 0:
         return ""
-    success, buffer = cv2.imencode(".jpg", crop_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    cv2_mod = _require_cv2()
+    success, buffer = cv2_mod.imencode(".jpg", crop_bgr, [int(cv2_mod.IMWRITE_JPEG_QUALITY), 90])
     if not success:
         return ""
     b64_str = base64.b64encode(buffer).decode("utf-8")
@@ -208,8 +223,9 @@ def extract_plate_text_with_ocr(crop_bgr: np.ndarray, ocr_engine: Any) -> Tuple[
     # Ensure crop has minimum dimension for OCR
     h, w = crop_bgr.shape[:2]
     if h < 32 or w < 64:
+        cv2_mod = _require_cv2()
         scale = max(32 / max(h, 1), 64 / max(w, 1))
-        crop_bgr = cv2.resize(crop_bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
+        crop_bgr = cv2_mod.resize(crop_bgr, (int(w * scale), int(h * scale)), interpolation=cv2_mod.INTER_CUBIC)
 
     try:
         ocr_res = ocr_engine.ocr(crop_bgr)
